@@ -1736,5 +1736,51 @@ than 4 GiB of the pool, about the middle of the two (`lora_refusal` in `ps5/app/
 are the diffusion model's file (scaled for a checkpoint loaded with `--type`), the LoRAs their files. The job
 fails with the code `out_of_memory` and says which LoRA size fits; the hint under Generate says it before the
 run. With Krea 2 Q4_K_M, LoRAs of up to 0.7 GB fit together; FLUX.2 Klein 9B Q4_0 (5.62 GB) leaves room for
-2.3 GB. Not measured yet: Krea 2 with a LoRA of 0.5 to 0.7 GB, and where between 3.26 and 4.72 GiB the limit
-lies.
+2.3 GB. Krea 2 with 0.70 GB of LoRAs ran on 2026-11-28 (below). Where between 3.26 and 4.72 GiB the limit
+lies is not measured.
+
+## The LoRA check and model info (2026-11-28)
+
+PS5SD 1.8.6 with Krea 2 Turbo Q4_K_M (the preset of `docs/MODELS.md`). The first three requests came right
+after a start, the fourth after the lookups below, a switch to an SDXL checkpoint and back. Jobs from the API
+with `"temporary": true`, seed 1, looked at every 2 s, so the times are rounded up to 2 s:
+
+| Request | LoRAs | What happened | Pool free after |
+|---|---|---|---|
+| 512x512, 4 steps | Famegrid-Spice-Preview-V2 (1.56 GB) | `failed` with `out_of_memory` at the first look (2 s); the title went on | 10.77 GiB in 2 parts, the largest 10.76 GiB |
+| 512x512, 4 steps | none | 24 s | 3.73 GiB in 7 parts, the largest 1.44 GiB |
+| 512x512, 4 steps | phone_photography_2025_krea2 (229 MB) | 20 s | 4.46 GiB in 9 parts, the largest 1.44 GiB |
+| 1024x1024, 8 steps | krea2-bloomgirls-realism (469 MB) and phone_photography_2025_krea2 (229 MB) | 166 s | 3.73 GiB in 23 parts, the largest 1.55 GiB |
+
+- The refused job's message: "its weights (7.2 GB) and the LoRAs (1.6 GB) stay in memory during the run and
+  leave 3.5 GB of the console's 12.3 GB. A run needs about 4.3 GB, so PS5SD does not start it. With this model,
+  LoRAs of up to 0.7 GB together fit." `POST /ps5sd/v1/app/fit` said the same (`too_big`) before, and `fits`
+  for the other three.
+- 0.70 GB of LoRAs is just under the limit, at the preset's size, and the run went through. sd.cpp applied the
+  two in 0.65 s.
+
+After a new start, the other ways the check counts the weights:
+
+| Model | LoRAs | `POST app/fit` at 1024x1024 | Run |
+|---|---|---|---|
+| raehoshiIllustXL 1.1, an SDXL checkpoint loaded with `--type q8_0` | pokemon-cynthia (228 MB) | `fits` | 512x512, 4 steps: 10 s |
+| the same | three SDXL LoRAs, 0.85 GB | `fits` | |
+| FLUX.2 Klein 9B Q4_0 | its preset's two (83 MB and 169 MB) | `fits` | 1024x1024, 4 steps: 86 s; pool free after 3.13 GiB in 18 parts, the largest 0.92 GiB |
+| the same | head_swap (663 MB) and klein_snofs (1.09 GB) | `fits` | |
+| the same | those two and party_time (643 MB), 2.4 GB | `too_big` | |
+
+The last one said "leave 4.3 GB ... A run needs about 4.3 GB": 4.26 GB were left and 4 GiB is 4.29 GB. Since
+then, sizes that round to the same tenth show two decimals ("leave 4.26 GB ... about 4.30 GB").
+
+**Model info.** On the same start:
+
+- Look up online on Z-Image Turbo Q4_K (`diffusion_models/z_image_turbo-Q4_K.gguf`, a catalog file): 0.5 s.
+  Hugging Face `leejet/Z-Image-Turbo-GGUF`, with the model card as the description.
+- On `raehoshiIllustXL_v110.safetensors` (6.94 GB, an SDXL checkpoint, not from the catalog and with no
+  link noted): 102 s, nearly all of it for the SHA-256 (about 68 MB/s). Civitai knew it (Raehoshi
+  illust XL v11.0): base model, description and 6 pictures, each with its settings. Picture 1 (level 2, PG-13 on
+  Civitai) became the preview: the lookup takes the first picture of level 2 or lower.
+- In the web UI (headless Chrome against the console), with Krea 2 loaded: Info on the checkpoint, a picture,
+  Use its settings. The model switched to the checkpoint, and then the prompt, the negative prompt,
+  1024x1536, 30 steps, CFG 5, `euler_a` (Civitai's "Euler a" with "Automatic"), CLIP skip 2 and the seed
+  were in the form.

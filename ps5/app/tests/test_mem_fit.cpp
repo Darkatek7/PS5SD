@@ -177,6 +177,12 @@ void test_loras() {
     check(lora_refusal(5620000000ull, 450000000ull, pool).empty(), "FLUX.2 Klein 9B with its LoRAs runs (measured)");
     check(lora_refusal((uint64_t) (6940000000ull * 8.5 / 16), 1700000000ull, pool).empty(),
           "SDXL as q8_0 with a large LoRA");
+    // FLUX.2 Klein 9B with 2.4 GB of LoRAs (console, 2026-11-28): 4.26 GB left, 4.29 GB needed
+    const std::string edge = lora_refusal(5620000000ull, 2400000000ull, pool);
+    check(edge.find("leave 4.26 GB") != std::string::npos && edge.find("needs about 4.30 GB") != std::string::npos,
+          "just under the reserve, the two sizes differ: " + edge);
+    check(famegrid.find("leave 3.5 GB") != std::string::npos && famegrid.find("needs about 4.3 GB") != std::string::npos,
+          "otherwise one decimal: " + famegrid);
     const std::string huge = lora_refusal(8500000000ull, 100000000ull, pool);
     check(huge.find("no room for a LoRA") != std::string::npos, "a model that leaves no room: " + huge);
     check(lora_refusal(7220000000ull, 1560000000ull, 0).empty(), "no pool known: no refusal");

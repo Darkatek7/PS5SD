@@ -450,7 +450,7 @@ and stops at the first that knows it:
    trigger word (one item for a string, one each for a list), `cardData.base_model` the base, the widget's images the images. A repository that needs a token (`401`
    or `403`) or is gone counts as not known.
 3. The file's SHA-256, looked up on Civitai: `/api/v1/model-versions/by-hash/<sha256>`. A large file takes a while to
-   hash; the hash is kept, and a later lookup with the same file size and time does not hash again.
+   hash (about 100 s for 7 GB on the console); the hash is kept, and a later lookup with the same file size and time does not hash again.
 
 From a Civitai version the title takes `trainedWords` as the trigger words (one item each; an item with commas stays one phrase), `baseModel` as the base, the
 model's and the version's name, up to 6 images (`/original=true/` in a URL becomes `/width=450/`), and the model's

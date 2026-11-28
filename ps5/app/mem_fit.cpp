@@ -207,6 +207,14 @@ std::string gb_text(double bytes, bool down = false) {
     return buf;
 }
 
+// Two decimals, rounded down or up: for two sizes that gb_text would show the same.
+std::string gb_text_fine(double bytes, bool up) {
+    const double gb = bytes / 1e9;
+    char         buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f GB", up ? std::ceil(gb * 100) / 100 : std::floor(gb * 100) / 100);
+    return buf;
+}
+
 }  // namespace
 
 ModelWeights model_weights(const std::vector<std::string> & args) {
@@ -250,10 +258,16 @@ std::string lora_refusal(uint64_t weights_bytes, uint64_t lora_bytes, uint64_t p
     }
     const double left = (double) pool_bytes - (double) weights_bytes - (double) lora_bytes;
     const double room = (double) pool_bytes - (double) kRunReserve - (double) weights_bytes;
-    std::string  text = "Not enough memory for these LoRAs with this model: its weights (" + gb_text(weights_bytes) +
+    // just under the reserve both round to 4.3 GB: then the hundredths, what is left rounded down
+    std::string left_text = gb_text(std::max(0.0, left)), need_text = gb_text(kRunReserve);
+    if (left_text == need_text) {
+        left_text = gb_text_fine(std::max(0.0, left), false);
+        need_text = gb_text_fine(kRunReserve, true);
+    }
+    std::string text = "Not enough memory for these LoRAs with this model: its weights (" + gb_text(weights_bytes) +
                        ") and the LoRAs (" + gb_text(lora_bytes) + ") stay in memory during the run and leave " +
-                       gb_text(std::max(0.0, left)) + " of the console's " + gb_text(pool_bytes) +
-                       ". A run needs about " + gb_text(kRunReserve) + ", so PS5SD does not start it. ";
+                       left_text + " of the console's " + gb_text(pool_bytes) + ". A run needs about " + need_text +
+                       ", so PS5SD does not start it. ";
     text += room >= 0.1e9 ? "With this model, LoRAs of up to " + gb_text(room, true) + " together fit."
                           : "This model leaves no room for a LoRA.";
     return text;

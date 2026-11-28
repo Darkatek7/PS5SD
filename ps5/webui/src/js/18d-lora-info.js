@@ -169,7 +169,10 @@
     liFor = { l: l, model: model, title: title, ticket: (liFor ? liFor.ticket : 0) + 1, data: null, pick: null };
     var my = liFor.ticket, f = liFor;
     text($('li-title'), title);
-    text($('li-file'), (model ? l.model_path : l.path) + (l.bytes > 0 ? ' · ' + bytes(l.bytes) : ''));
+    // a model's bytes count all its files (text encoder, VAE), not only the main file named here
+    var nfiles = model && l.files ? l.files.length : 1;
+    text($('li-file'), (model ? l.model_path : l.path) +
+      (l.bytes > 0 ? ' · ' + bytes(l.bytes) + (nfiles > 1 ? ' (all ' + nfiles + ' files)' : '') : ''));
     show('li-trig-box', !model);
     show('li-weight-box', !model);
     if (!model) liSetTrig(l);

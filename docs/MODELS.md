@@ -268,7 +268,7 @@ quarter, but it changed the text in the picture.
 
 LoRAs: the model is quantized, so a LoRA stays in memory next to its 7.2 GB for the whole run. With a LoRA of
 1.56 GB PS5SD ended. So PS5SD does not start a Krea 2 run with LoRAs of more than 0.7 GB together; the hint
-under Generate says so before the run.
+under Generate says so before the run. Two LoRAs, 0.70 GB together, ran at 1024x1024 (166 s at 8 steps).
 
 ### MOSS-Image
 
@@ -352,7 +352,7 @@ with it, and your notes, which you can change and **Save**. It is kept as a LoRA
 - **Look up online** asks Civitai and Hugging Face. A model from the catalog is asked on Hugging Face by the
   catalog's link, and the description is its model card. A model downloaded from a Civitai or Hugging Face
   link gets its info on its own when the download ends. Any other file is found by its SHA-256, as a LoRA is:
-  the console reads the whole file first, which takes a while for a model of several GB. A GGUF that someone
+  the console reads the whole file first: about 100 s for a checkpoint of 7 GB. A GGUF that someone
   made from a model is often not on Civitai.
 - **Press a picture** to see what it was made with (the prompt, steps, CFG, sampler, seed and size, when
   Civitai says). A mature picture stays blurred until you press it once. Then:
