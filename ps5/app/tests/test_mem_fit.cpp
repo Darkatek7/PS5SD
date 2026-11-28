@@ -180,6 +180,37 @@ void test_loras() {
     const std::string huge = lora_refusal(8500000000ull, 100000000ull, pool);
     check(huge.find("no room for a LoRA") != std::string::npos, "a model that leaves no room: " + huge);
     check(lora_refusal(7220000000ull, 1560000000ull, 0).empty(), "no pool known: no refusal");
+
+    // the whole check, as main.cpp runs it: paths as sd-server resolves them, sizes from a fake disk
+    check(lora_path_in("/data/PS5SD/loras", "krea/Famegrid.safetensors") == "/data/PS5SD/loras/krea/Famegrid.safetensors",
+          "a LoRA of the fit route in the LoRA folder");
+    check(lora_path_in("/data/PS5SD/loras", "").empty() && lora_path_in("/data/PS5SD/loras", "/etc/x").empty() &&
+              lora_path_in("/data/PS5SD/loras", "../models/a.gguf").empty(),
+          "a fit route name that would leave the LoRA folder");
+    const std::string krea  = "/data/PS5SD/models/diffusion_models/Krea-2-Turbo-Q4_K_M.gguf";
+    const std::string fame  = "/data/PS5SD/loras/krea/Famegrid.safetensors";
+    const std::string small = "/data/PS5SD/loras/krea/small.safetensors";
+    const auto disk = [&](const std::string & p) -> uint64_t {
+        return p == krea ? 7220000000ull : p == fame ? 1560000000ull : p == small ? 300000000ull : 0;
+    };
+    const std::vector<std::string> krea_args = { "--diffusion-model", krea, "--llm",
+                                                 "/data/PS5SD/models/text_encoders/Qwen3VL-4B.gguf", "--vae-tiling" };
+    std::vector<std::string>       unreadable;
+    check(!lora_memory_check(krea_args, { fame }, pool, disk, unreadable).empty() && unreadable.empty(),
+          "the check stops Krea 2 with Famegrid");
+    check(lora_memory_check(krea_args, { small }, pool, disk, unreadable).empty() && unreadable.empty(),
+          "the check lets Krea 2 run with a small LoRA");
+    check(!lora_memory_check(krea_args, { small, fame }, pool, disk, unreadable).empty(), "the LoRAs count together");
+    check(lora_memory_check(krea_args, {}, pool, disk, unreadable).empty(), "no LoRA: nothing to check");
+    check(lora_memory_check({ "-m", "/data/PS5SD/models/sdxl.safetensors" }, { fame }, pool, disk, unreadable).empty() &&
+              unreadable.empty(),
+          "a 16-bit checkpoint merges its LoRAs: no check, no size read");
+    check(lora_memory_check(krea_args, { "/data/PS5SD/loras/gone.safetensors", fame }, pool, disk, unreadable).size() > 0 &&
+              unreadable.size() == 1 && unreadable[0] == "/data/PS5SD/loras/gone.safetensors",
+          "a LoRA without a size is reported, and the others still count");
+    check(lora_memory_check({ "--diffusion-model", "/data/PS5SD/models/x.gguf" }, { fame }, pool, disk, unreadable).empty() &&
+              unreadable.size() == 1 && unreadable[0] == "/data/PS5SD/models/x.gguf",
+          "a model without a size is reported");
 }
 
 int main() {

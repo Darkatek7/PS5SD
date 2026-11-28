@@ -1416,20 +1416,10 @@ uint64_t regular_file_bytes(const std::string & path) {
     return stat(path.c_str(), &s) == 0 && S_ISREG(s.st_mode) ? (uint64_t) s.st_size : 0;
 }
 
-// A LoRA's size. The server hands over paths as sd.cpp resolved them (resolved); the fit request names a
-// file in kLoras as the web UI lists it, which may not leave that folder.
-uint64_t lora_file_bytes(const std::string & name, bool resolved) {
-    if (resolved) {
-        return regular_file_bytes(name);
-    }
-    if (name.empty() || name[0] == '/' || name.find("..") != std::string::npos) {
-        return 0;
-    }
-    return regular_file_bytes(std::string(kLoras) + "/" + name);
-}
-
-// Why a run with these LoRAs does not start on the loaded model, "" when it may (lora_refusal in
-// mem_fit.hpp). LoRAs that sd.cpp merges into the weights take no memory of their own.
+// Why a run with these LoRAs does not start on the loaded model, "" when it may (lora_memory_check in
+// mem_fit.hpp). The server hands over the LoRAs' paths as sd.cpp resolved them (resolved); the fit request
+// names files in kLoras as the web UI lists them, which may not leave that folder. LoRAs that sd.cpp merges
+// into the weights take no memory of their own. A size that cannot be read counts as 0; the run's check logs it.
 std::string lora_memory_refusal(const std::vector<std::string> & loras, bool resolved) {
     if (loras.empty()) {
         return "";
@@ -1440,16 +1430,18 @@ std::string lora_memory_refusal(const std::vector<std::string> & loras, bool res
     if (id.empty() || !g_library.find(id, entry, ignored)) {
         return "";
     }
-    const ModelWeights w = model_weights(entry.args);
-    if (!w.lora_at_runtime || w.file.empty()) {
-        return "";
-    }
-    uint64_t lora = 0;
+    std::vector<std::string> files;
     for (const std::string & l : loras) {
-        lora += lora_file_bytes(l, resolved);
+        files.push_back(resolved ? l : lora_path_in(kLoras, l));
     }
-    const auto weights = (uint64_t) ((double) regular_file_bytes(w.file) * w.scale);
-    return lora_refusal(weights, lora, (uint64_t) sceKernelGetDirectMemorySize());
+    std::vector<std::string> unreadable;
+    const std::string        why = lora_memory_check(entry.args, files, (uint64_t) sceKernelGetDirectMemorySize(),
+                                                     regular_file_bytes, unreadable);
+    for (size_t i = 0; resolved && i < unreadable.size(); i++) {  // the run's check, not every fit hint
+        const std::string & u = unreadable[i];
+        std::printf("ps5sd: memory check: no size for %s, counted as 0\n", u.empty() ? "(a LoRA outside the LoRA folder)" : u.c_str());
+    }
+    return why;
 }
 
 }  // namespace

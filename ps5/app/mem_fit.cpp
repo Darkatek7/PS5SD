@@ -259,4 +259,37 @@ std::string lora_refusal(uint64_t weights_bytes, uint64_t lora_bytes, uint64_t p
     return text;
 }
 
+std::string lora_path_in(const std::string & lora_dir, const std::string & name) {
+    if (name.empty() || name[0] == '/' || name.find("..") != std::string::npos) {
+        return "";
+    }
+    return lora_dir + "/" + name;
+}
+
+std::string lora_memory_check(const std::vector<std::string> & model_args, const std::vector<std::string> & lora_files,
+                              uint64_t pool_bytes, const std::function<uint64_t(const std::string &)> & size,
+                              std::vector<std::string> & unreadable) {
+    unreadable.clear();
+    if (lora_files.empty()) {
+        return "";
+    }
+    const ModelWeights w = model_weights(model_args);
+    if (!w.lora_at_runtime || w.file.empty()) {
+        return "";
+    }
+    uint64_t lora = 0;
+    for (const std::string & f : lora_files) {
+        const uint64_t n = f.empty() ? 0 : size(f);
+        if (n == 0) {
+            unreadable.push_back(f);
+        }
+        lora += n;
+    }
+    const uint64_t file = size(w.file);
+    if (file == 0) {
+        unreadable.push_back(w.file);
+    }
+    return lora_refusal((uint64_t) ((double) file * w.scale), lora, pool_bytes);
+}
+
 }  // namespace ps5sd

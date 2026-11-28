@@ -22,6 +22,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,5 +79,17 @@ ModelWeights model_weights(const std::vector<std::string> & args);
 // "" when the weights and the LoRAs leave kRunReserve of the pool; else why the run does not start, with
 // the LoRA size that fits next to these weights.
 std::string lora_refusal(uint64_t weights_bytes, uint64_t lora_bytes, uint64_t pool_bytes);
+
+// A LoRA as the fit route names it (its path in the LoRA folder, as GET loras lists it) as a path on disk;
+// "" for a name that is empty, starts with "/" or has ".." in it.
+std::string lora_path_in(const std::string & lora_dir, const std::string & name);
+
+// The whole check: the loaded model's sd-server arguments and the LoRAs' paths on disk (as sd-server
+// resolved them, or lora_path_in). size(path) is a file's size, 0 when it cannot be read. A file whose size
+// cannot be read counts as 0 and goes into unreadable, so the caller can say so: the check may then let a
+// run start that it would stop.
+std::string lora_memory_check(const std::vector<std::string> & model_args, const std::vector<std::string> & lora_files,
+                              uint64_t pool_bytes, const std::function<uint64_t(const std::string &)> & size,
+                              std::vector<std::string> & unreadable);
 
 }  // namespace ps5sd
