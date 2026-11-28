@@ -10,6 +10,9 @@ can rely on.
 
 ## Done
 
+- **1.8.6**: a run whose LoRAs leave too little memory next to a quantized model is refused at once; Info and
+  Look up online for models, and example pictures whose settings go into the Create tab, become the preview or
+  are saved ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26)).
 - **1.8.5**: a download waits when the server limits downloads (HTTP 429) and says so; the memory hint
   under Generate tells the truth after a switch, and FLUX.3 Klein runs 1024x1024 after other models; a search
   in the prompt collections; the steps of a run show again after the tab was in the background.
@@ -767,12 +770,11 @@ Tested on the console ([CONSOLE.md](docs/CONSOLE.md#flux3-klein-at-1024x1024-aft
   While the page's own image waits behind another (an image added to the queue during a run with Random prompt
   lines up before the run's next one), the page shows the one that runs: its step, the bar and its preview.
 
-## 1.8.6: model info and example pictures, and LoRAs that do not fit, not released yet
+## 1.8.6: model info and example pictures, and LoRAs that do not fit, done
 
 - [x] **LoRAs that leave too little memory**: a quantized model applies its LoRAs while it runs, and they stay
   next to the weights. Krea 2 Turbo (Q4_K_M) with a LoRA of 1.56 GB ended the title. The server now refuses
-  such a run at once (code `out_of_memory`), and the memory hint says so before. Host tests; the console test
-  is open.
+  such a run at once (code `out_of_memory`), and the memory hint says so before.
 - [x] **Model info** ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26)): Info and Look up online on a
   model, as on a LoRA: the description, base model, link, pictures and notes, in a sidecar next to the model
   file. A catalog model is looked up on Hugging Face by the catalog's link, with its model card as the
@@ -780,8 +782,10 @@ Tested on the console ([CONSOLE.md](docs/CONSOLE.md#flux3-klein-at-1024x1024-aft
 - [x] **Example pictures** (issue 26): press one for what it was made with; Use its settings (prompt, steps,
   CFG, sampler, seed, size, LoRAs) in the Create tab, Make it the preview, Save the picture. Mature pictures
   stay blurred until pressed.
-- [ ] **On the console**: Krea 2 Turbo with the 1.56 GB LoRA is refused at once, and runs without it and
-  with a small LoRA; a model's lookup by its hash (the time goes into CONSOLE.md); a catalog model's lookup.
+- [x] **On the console**: Krea 2 Turbo with the 1.56 GB LoRA is refused in under 2 s, and runs without it,
+  with a small LoRA and with 0.70 GB of LoRAs at 1024x1024; an SDXL checkpoint at q8_0 and FLUX.2 Klein 9B run
+  with their LoRAs. A 6.9 GB checkpoint is found by its hash in 102 s, a catalog model on Hugging Face in 0.5 s
+  ([CONSOLE.md](docs/CONSOLE.md)).
 
 ## 1.x, no version yet
 
