@@ -288,7 +288,7 @@ apart, and still silent) or `no ELF loader`. Without it those
 | `GET /ps5sd/v1/app/models/files` | `{"files": [{"path", "bytes", "part", "family", "format"}]}`: every model file in `/data/PS5SD/models` and its subfolders (`path` relative to it), and the tokenizers (`.json` in `tokenizers/`, `part` `tokenizer`), by path. `part`, `family` and `format` as for a model (below). The web UI's Make a preset picks a text encoder and a VAE from these |
 | `POST /ps5sd/v1/app/models/active` | `{"id": "<id>"}`: switch to that entry; the responses are below |
 | `DELETE /ps5sd/v1/app/models/<id>` | delete an entry; see below |
-| `POST /ps5sd/v1/app/fit` | the body of an `img_gen` or `vid_gen` request: will it fit in the GPU memory of the loaded model? The body needs `width` and `height` (`400` without them); `hires` (an object with `enabled` and `scale`), `control_image` or `"control": true` (a guide image, which has limits of its own) and `video_frames` (the frame count) are optional. The answer is `{"verdict", "message", "family", "width", "height", "frames"}`, with `width` and `height` of the largest pass (the hires target). `verdict` is `fits`, `tight` (larger than measured, or than every run since the model loaded: it may run out of memory, and a restart of PS5SD gives the most room) or `too_big` (measured not to fit); `message` says it for people. Nothing runs, and a run is never refused for it. See [CONSOLE.md](CONSOLE.md#memory-what-fits-and-why-runs-failed-2026-10-22) |
+| `POST /ps5sd/v1/app/fit` | the body of an `img_gen` or `vid_gen` request: will it fit in the GPU memory of the loaded model? The body needs `width` and `height` (`400` without them); `hires` (an object with `enabled` and `scale`), `control_image` or `"control": true` (a guide image, which has limits of its own), `video_frames` (the frame count) and `lora` (`[{"path"}]`, paths in `/data/PS5SD/loras` as `GET /ps5sd/v1/app/loras` lists them) are optional. The answer is `{"verdict", "message", "family", "width", "height", "frames"}`, with `width` and `height` of the largest pass (the hires target). `verdict` is `fits`, `tight` (larger than measured, or than every run since the model loaded: it may run out of memory, and a restart of PS5SD gives the most room) or `too_big` (measured not to fit, or LoRAs that leave too little memory); `message` says it for people. Nothing runs. Only the LoRA case refuses a run too (see "A run whose LoRAs leave too little memory" under sd-server's own API). See [CONSOLE.md](CONSOLE.md#memory-what-fits-and-why-runs-failed-2026-10-22) |
 | `GET /ps5sd/v1/app/loras` | `{"loras": [{"name", "path", "bytes", "family"}]}`: the LoRA files in `/data/PS5SD/loras` and its subfolders; `family` as for a model (below). An entry also has, when they are known, `trigger`, `triggers`, `trigger_mode`, `trigger_count`, `weight`, `base`, `preview`, `preview_nsfw_level`, `info` and `lookup` (see [LoRA info](#lora-info)) |
 | `DELETE /ps5sd/v1/app/loras/<path>` | delete one LoRA file with its info file and preview; the answer is the list as `GET` gives it |
 | `GET /ps5sd/v1/app/loras/info/<path>` | what is known about a LoRA: see [LoRA info](#lora-info) |
@@ -836,6 +836,12 @@ this run. ..."}` when the console ran out of memory (a smaller size, fewer image
 or a smaller model fits), otherwise the code `generation_failed` and `Generation failed: ` with the server's
 last error. The A1111 and OpenAI routes answer `500` with the same `error` (the code `cancelled` and the
 message `Cancelled` after `POST /sdapi/v1/interrupt`); a cancelled job stays `cancelled`.
+
+A run whose LoRAs leave too little memory does not start. On a quantized model (a GGUF, or a checkpoint
+loaded with `--type`) a LoRA stays in memory next to the weights for the whole run. When the model's weights
+and the LoRAs leave less than 4 GiB of the console's memory, the job fails at once with the code
+`out_of_memory` and a message with the sizes, for example "... With this model, LoRAs of up to 0.7 GB together
+fit." It is not tried again. `POST /ps5sd/v1/app/fit` says the same before the run.
 
 Several images in one job: `"batch_count": n` on `img_gen` (`"batch_size"` on `/sdapi/v1/txt2img`,
 `"n"` on `/v1/images/generations`), up to `limits.max_batch_count` of the capabilities (8). The images

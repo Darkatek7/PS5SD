@@ -266,6 +266,10 @@ vae/wan_2.1_vae.safetensors
 At 4 steps an image takes 88 s, but it is darker and has less detail. `--cache-mode spectrum` saves about a
 quarter, but it changed the text in the picture.
 
+LoRAs: the model is quantized, so a LoRA stays in memory next to its 7.2 GB for the whole run. With a LoRA of
+1.56 GB PS5SD ended. So PS5SD does not start a Krea 2 run with LoRAs of more than 0.7 GB together; the hint
+under Generate says so before the run.
+
 ### MOSS-Image
 
 MOSS-Image (OpenMOSS, Apache 2.0) reads long prompts, tag lists and JSON layouts, and writes text into the

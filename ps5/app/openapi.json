@@ -1129,7 +1129,7 @@
         ],
         "operationId": "checkFit",
         "summary": "Will a run fit in GPU memory",
-        "description": "Takes the body of an `img_gen` or `vid_gen` request (`width`, `height`, `hires`, `video_frames` count) and says whether it fits in the GPU memory of the loaded model. Nothing runs, and a run is never refused for it. `tight` means larger than measured, or than every run since the model loaded.",
+        "description": "Takes the body of an `img_gen` or `vid_gen` request (`width`, `height`, `hires`, `video_frames` count, `lora`) and says whether it fits in the GPU memory of the loaded model. Nothing runs. `tight` means larger than measured, or than every run since the model loaded; such a run still starts. `too_big` for the LoRAs means the server refuses that run with code `out_of_memory`: a quantized model keeps its LoRAs next to the weights, and together they leave too little memory.",
         "requestBody": {
           "required": true,
           "content": {

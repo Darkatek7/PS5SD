@@ -1,6 +1,7 @@
   // ---------- will it fit: the hint under Generate ----------
-  // POST /ps5sd/v1/app/fit with the size of the run; the server knows the model and what has run since it
-  // loaded. A warning when the run may run out of memory, nothing when it fits. It never stops a run.
+  // POST /ps5sd/v1/app/fit with the size of the run and its LoRAs; the server knows the model and what has
+  // run since it loaded. A warning when the run may run out of memory, nothing when it fits. The page never
+  // stops a run; the server refuses one whose LoRAs leave too little memory, and the hint says so first.
   var fitTimer = null;
 
   function fitBody() {
@@ -10,6 +11,9 @@
     else if (f.hr.on && st.mode !== 'edit') body.hires = { enabled: true, scale: f.hr.scale };
     // a guide image has limits of its own (the ControlNet's memory); the image itself is not sent
     if (!st.video && st.mode === 'guide' && !!st.cn && !!st.cnModel) body.control = true;
+    // LoRAs that stay next to the weights may leave too little memory: such a run does not start
+    var lb = loraBody(f);
+    if (lb.length) body.lora = lb;
     return body;
   }
 

@@ -137,9 +137,55 @@ void test_verdicts() {
 
 }  // namespace
 
+// LoRAs next to the weights (lora_refusal), with the console's pool (Vulkan0 total in app.log).
+void test_loras() {
+    FitQuery    q;
+    std::string error;
+    check(fit_query_from_body(
+              R"({"width":1024,"height":1024,"lora":[{"path":"Famegrid.safetensors","multiplier":0.8},{"multiplier":1},{"path":""}]})",
+              q, error) &&
+              q.loras.size() == 1 && q.loras[0] == "Famegrid.safetensors",
+          "the body's LoRA paths");
+    check(fit_query_from_body(R"({"width":1024,"height":1024})", q, error) && q.loras.empty(), "no LoRAs");
+
+    // the presets as the library hands them over (paths absolute)
+    ModelWeights w = model_weights({ "--diffusion-model", "/data/PS5SD/models/diffusion_models/Krea-2-Turbo-Q4_K_M.gguf",
+                                     "--llm", "/data/PS5SD/models/text_encoders/Qwen3VL-4B.gguf", "--vae",
+                                     "/data/PS5SD/models/vae/wan_2.1_vae.safetensors", "--vae-tiling" });
+    check(w.file == "/data/PS5SD/models/diffusion_models/Krea-2-Turbo-Q4_K_M.gguf", "the diffusion model is the file");
+    check(w.scale == 1.0 && w.lora_at_runtime, "a GGUF: as stored, LoRAs at runtime");
+    w = model_weights({ "-m", "/data/PS5SD/models/sdxl.safetensors", "--type", "q8_0" });
+    check(w.file == "/data/PS5SD/models/sdxl.safetensors" && w.scale == 8.5 / 16 && w.lora_at_runtime,
+          "a checkpoint loaded as q8_0: smaller, LoRAs at runtime");
+    w = model_weights({ "--model=/data/PS5SD/models/sdxl.safetensors" });
+    check(w.file == "/data/PS5SD/models/sdxl.safetensors" && w.scale == 1.0 && !w.lora_at_runtime,
+          "a 16-bit checkpoint: LoRAs merged");
+    w = model_weights({ "-m", "/data/PS5SD/models/a.gguf", "--lora-apply-mode", "immediately" });
+    check(!w.lora_at_runtime, "LoRAs merged when the preset says so");
+    w = model_weights({ "-m", "/data/PS5SD/models/a.safetensors", "--lora-apply-mode=at_runtime" });
+    check(w.lora_at_runtime, "LoRAs at runtime when the preset says so");
+    check(model_weights({ "--vae", "/x/vae.safetensors" }).file.empty(), "no model");
+
+    const uint64_t pool = 12280922112ull;  // 11.44 GiB
+    const std::string famegrid = lora_refusal(7220000000ull, 1560000000ull, pool);
+    check(!famegrid.empty(), "Krea 2 Q4_K_M with the LoRA of 1.56 GB that ended PS5SD");
+    check(famegrid.find("(7.2 GB)") != std::string::npos && famegrid.find("(1.6 GB)") != std::string::npos &&
+              famegrid.find("up to 0.7 GB") != std::string::npos,
+          "the refusal names the sizes and what fits: " + famegrid);
+    check(lora_refusal(7220000000ull, 0, pool).empty(), "Krea 2 without a LoRA runs (measured)");
+    check(lora_refusal(7220000000ull, 700000000ull, pool).empty(), "Krea 2 with a LoRA of 0.7 GB");
+    check(lora_refusal(5620000000ull, 450000000ull, pool).empty(), "FLUX.2 Klein 9B with its LoRAs runs (measured)");
+    check(lora_refusal((uint64_t) (6940000000ull * 8.5 / 16), 1700000000ull, pool).empty(),
+          "SDXL as q8_0 with a large LoRA");
+    const std::string huge = lora_refusal(8500000000ull, 100000000ull, pool);
+    check(huge.find("no room for a LoRA") != std::string::npos, "a model that leaves no room: " + huge);
+    check(lora_refusal(7220000000ull, 1560000000ull, 0).empty(), "no pool known: no refusal");
+}
+
 int main() {
     test_body();
     test_verdicts();
+    test_loras();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "ok" : "FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

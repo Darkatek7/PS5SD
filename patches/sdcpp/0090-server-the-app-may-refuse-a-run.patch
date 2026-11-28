@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ps5sd <ps5sd@localhost>
+Date: Sun, 22 Nov 2026 18:00:00 +0200
+Subject: [PATCH] server: the application may refuse a run before it starts
+
+A new activity hook, sd_activity_job_allowed, is asked right before a
+generation starts, with the LoRA files it applies (the keys of lora_map and
+high_noise_lora_map, the paths as resolved). It returns 1 to run it, or 0 with
+a reason. PS5SD refuses a run whose LoRAs stay next to quantized weights and
+leave too little memory for the run: Krea 2 Turbo Q4_K_M with a LoRA of
+1.56 GB ended the title in its first step.
+
+ActivityJob::begin() asks the hook and returns false for a refused run. The
+four places that generate (img_gen and vid_gen jobs, /sdapi/v1/txt2img and
+img2img, the OpenAI routes) then fail the job without generating. The failure
+reason is the application's, the code out_of_memory, and there is no second
+try (sd_server_failure_is_memory is false). sd_activity_job_begin is not
+called for a refused run; sd_activity_job_end is, with the reason. The weak
+default allows every run.
+---
+ examples/server/async_jobs.cpp    | 10 +++++--
+ examples/server/routes_openai.cpp |  5 +++-
+ examples/server/routes_sdapi.cpp  |  6 +++-
+ examples/server/server_activity.h | 32 ++++++++++++++++++++--
+ examples/server/server_hooks.cpp  | 18 +++++++++++-
+ examples/server/server_hooks.h    |  9 ++++++
+ 6 files changed, 73 insertions(+), 7 deletions(-)
+
+diff --git a/examples/server/async_jobs.cpp b/examples/server/async_jobs.cpp
+index 2426fa9..52fd6ba 100644
+--- a/examples/server/async_jobs.cpp
++++ b/examples/server/async_jobs.cpp
+@@ -445,7 +445,10 @@ bool execute_img_gen_job(ServerRuntime& runtime,
+             if (job.cancel_requested.load()) {
+                 return false;
+             }
+-            activity.begin();
++            if (!activity.begin()) {
++                error_message = sd_server_failure_reason("Not enough memory on the console for this run.");
++                return false;
++            }
+             JobCancellationMonitor cancellation(runtime.sd_ctx, job);
+             JobCallbacksGuard callbacks(runtime.sd_ctx, job);
+             for (int attempt = 1;; ++attempt) {
+@@ -548,7 +551,10 @@ bool execute_vid_gen_job(ServerRuntime& runtime,
+         if (job.cancel_requested.load()) {
+             return false;
+         }
+-        activity.begin();
++        if (!activity.begin()) {
++            error_message = sd_server_failure_reason("Not enough memory on the console for this run.");
++            return false;
++        }
+         JobCancellationMonitor cancellation(runtime.sd_ctx, job);
+         JobCallbacksGuard callbacks(runtime.sd_ctx, job);
+         sd_video_generation_result_t* generated = nullptr;
+diff --git a/examples/server/routes_openai.cpp b/examples/server/routes_openai.cpp
+index 78df131..b8e6fc8 100644
+--- a/examples/server/routes_openai.cpp
++++ b/examples/server/routes_openai.cpp
+@@ -232,7 +232,10 @@ static bool execute_sync_img_gen_request(ServerRuntime& runtime,
+ 
+     {
+         std::lock_guard<std::mutex> lock(*runtime.sd_ctx_mutex);
+-        activity.begin();
++        if (!activity.begin()) {
++            error_message = sd_server_failure_reason("Not enough memory on the console for this run.");
++            return false;
++        }
+         sd_image_generation_result_t* generated = nullptr;
+         generate_image(runtime.sd_ctx, &img_gen_params, &generated);
+         results.adopt(generated, runtime.ctx_params->lora_model_dir);
+diff --git a/examples/server/routes_sdapi.cpp b/examples/server/routes_sdapi.cpp
+index 9bd5890..5bfea3d 100644
+--- a/examples/server/routes_sdapi.cpp
++++ b/examples/server/routes_sdapi.cpp
+@@ -615,7 +615,11 @@ void register_sdapi_endpoints(httplib::Server& svr, ServerRuntime& rt) {
+                 std::lock_guard<std::mutex> lock(*runtime->sd_ctx_mutex);
+                 const bool detailing = request.adetailer_enabled && !runtime->default_gen_params->ad_model_path.empty();
+                 SDAPIPreviewGuard preview_guard(id_task, img_gen_params, img2img ? "img2img" : "txt2img", detailing);
+-                activity.begin();
++                if (!activity.begin()) {
++                    send_api_error(res, 500, sd_server_failure_code(),
++                                   sd_server_failure_reason("Not enough memory on the console for this run."));
++                    return;
++                }
+                 sd_image_generation_result_t* generated = nullptr;
+                 generate_image(runtime->sd_ctx, &img_gen_params, &generated);
+                 results.adopt(generated, runtime->ctx_params->lora_model_dir);
+diff --git a/examples/server/server_activity.h b/examples/server/server_activity.h
+index fb1b1c4..ac2d086 100644
+--- a/examples/server/server_activity.h
++++ b/examples/server/server_activity.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <string>
++#include <vector>
+ 
+ #include "common/common.h"
+ #include "server_hooks.h"
+@@ -24,6 +25,10 @@ std::string sd_server_failure_code();
+ // The log since begin() says the console ran out of memory (and no client
+ // stopped the run): such a run is worth one more try.
+ bool sd_server_failure_is_memory();
++// The application refused the job before it ran (sd_activity_job_allowed):
++// the reason is then its reason, the code out_of_memory, and there is no
++// second try.
++void sd_server_failure_refused(const std::string& reason);
+ 
+ // When the generation that runs now began (ActivityJob::begin), so a saved
+ // image can say how long it took. Seconds since then, or -1 before the first.
+@@ -40,7 +45,14 @@ public:
+           prompt_(gen_params.prompt),
+           width_(gen_params.get_resolved_width()),
+           height_(gen_params.get_resolved_height()),
+-          steps_(gen_params.sample_params.sample_steps) {}
++          steps_(gen_params.sample_params.sample_steps) {
++        for (const auto& lora : gen_params.lora_map) {
++            loras_.push_back(lora.first);
++        }
++        for (const auto& lora : gen_params.high_noise_lora_map) {
++            loras_.push_back(lora.first);
++        }
++    }
+ 
+     ~ActivityJob() {
+         finish(false, "");
+@@ -49,13 +61,27 @@ public:
+     ActivityJob(const ActivityJob&)            = delete;
+     ActivityJob& operator=(const ActivityJob&) = delete;
+ 
+-    void begin() {
++    // False when the application refused the run (sd_activity_job_allowed);
++    // the caller then fails the job without generating, and finish() reports
++    // the refusal.
++    bool begin() {
+         if (!begun_) {
+             begun_ = true;
+             sd_server_failure_log_begin();
++            std::vector<const char*> loras;
++            for (const auto& path : loras_) {
++                loras.push_back(path.c_str());
++            }
++            char reason[1024] = "";
++            if (!sd_activity_job_allowed(kind_, loras.data(), static_cast<int>(loras.size()), reason, sizeof reason)) {
++                refused_ = true;
++                sd_server_failure_refused(reason[0] != '\0' ? reason : "Not enough memory on the console for this run.");
++                return false;
++            }
+             sd_server_generation_begin();
+             sd_activity_job_begin(kind_, prompt_.c_str(), width_, height_, steps_);
+         }
++        return !refused_;
+     }
+ 
+     void finish(bool ok, const std::string& output_path) {
+@@ -76,6 +102,8 @@ private:
+     int width_;
+     int height_;
+     int steps_;
++    std::vector<std::string> loras_;
+     bool begun_    = false;
++    bool refused_  = false;
+     bool finished_ = false;
+ };
+diff --git a/examples/server/server_hooks.cpp b/examples/server/server_hooks.cpp
+index 7724df2..c53ac8f 100644
+--- a/examples/server/server_hooks.cpp
++++ b/examples/server/server_hooks.cpp
+@@ -25,6 +25,9 @@
+ 
+ extern "C" {
+ 
++SD_SERVER_WEAK int sd_activity_job_allowed(const char*, const char* const*, int, char*, size_t) {
++    return 1;
++}
+ SD_SERVER_WEAK void sd_activity_job_begin(const char*, const char*, int, int, int) {}
+ SD_SERVER_WEAK void sd_activity_progress(int, int, float) {}
+ SD_SERVER_WEAK void sd_activity_preview(const uint8_t*, int, int) {}
+@@ -54,6 +57,7 @@ struct FailureLine {
+ std::mutex g_failure_mutex;
+ std::deque<FailureLine> g_failure_lines;
+ bool g_failure_cancelled = false;
++std::string g_failure_refused;  // the application's reason, when it refused the job (sd_activity_job_allowed)
+ 
+ // Case-insensitive substring test.
+ bool contains_ci(const std::string& text, const char* needle) {
+@@ -85,6 +89,12 @@ void sd_server_failure_log_begin() {
+     std::lock_guard<std::mutex> lock(g_failure_mutex);
+     g_failure_lines.clear();
+     g_failure_cancelled = false;
++    g_failure_refused.clear();
++}
++
++void sd_server_failure_refused(const std::string& reason) {
++    std::lock_guard<std::mutex> lock(g_failure_mutex);
++    g_failure_refused = reason;
+ }
+ 
+ // One generation runs at a time (the context mutex), so one start is enough.
+@@ -148,11 +158,14 @@ bool memory_line_locked() {
+ 
+ bool sd_server_failure_is_memory() {
+     std::lock_guard<std::mutex> lock(g_failure_mutex);
+-    return !g_failure_cancelled && memory_line_locked();
++    return !g_failure_cancelled && g_failure_refused.empty() && memory_line_locked();
+ }
+ 
+ std::string sd_server_failure_code() {
+     std::lock_guard<std::mutex> lock(g_failure_mutex);
++    if (!g_failure_refused.empty()) {
++        return "out_of_memory";
++    }
+     if (g_failure_cancelled) {
+         return "cancelled";
+     }
+@@ -161,6 +174,9 @@ std::string sd_server_failure_code() {
+ 
+ std::string sd_server_failure_reason(const std::string& fallback) {
+     std::lock_guard<std::mutex> lock(g_failure_mutex);
++    if (!g_failure_refused.empty()) {
++        return g_failure_refused;
++    }
+     if (g_failure_cancelled) {
+         return "Cancelled";
+     }
+diff --git a/examples/server/server_hooks.h b/examples/server/server_hooks.h
+index 1e48b59..3bc54c0 100644
+--- a/examples/server/server_hooks.h
++++ b/examples/server/server_hooks.h
+@@ -18,6 +18,15 @@
+ extern "C" {
+ #endif
+ 
++// A generation is about to start: whether it may. loras are the LoRA files it
++// applies (lora_count of them), as sd.cpp resolved their paths. Returns 1 to
++// run it, or 0 to refuse it with the reason in reason (reason_size bytes,
++// NUL-terminated), as a person should read it. A refused job fails with that
++// reason and the code out_of_memory, is not tried again, and
++// sd_activity_job_begin is not called for it; sd_activity_job_end is.
++int sd_activity_job_allowed(const char* kind, const char* const* loras, int lora_count, char* reason,
++                            size_t reason_size);
++
+ // A generation starts. kind: "txt2img", "img2img", "openai_generations",
+ // "openai_edits", "img_gen" or "vid_gen". prompt is UTF-8 and may be empty.
+ void sd_activity_job_begin(const char* kind, const char* prompt, int w, int h, int steps);

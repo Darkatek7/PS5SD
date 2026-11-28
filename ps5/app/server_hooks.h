@@ -18,6 +18,15 @@
 extern "C" {
 #endif
 
+// A generation is about to start: whether it may. loras are the LoRA files it
+// applies (lora_count of them), as sd.cpp resolved their paths. Returns 1 to
+// run it, or 0 to refuse it with the reason in reason (reason_size bytes,
+// NUL-terminated), as a person should read it. A refused job fails with that
+// reason and the code out_of_memory, is not tried again, and
+// sd_activity_job_begin is not called for it; sd_activity_job_end is.
+int sd_activity_job_allowed(const char* kind, const char* const* loras, int lora_count, char* reason,
+                            size_t reason_size);
+
 // A generation starts. kind: "txt2img", "img2img", "openai_generations",
 // "openai_edits", "img_gen" or "vid_gen". prompt is UTF-8 and may be empty.
 void sd_activity_job_begin(const char* kind, const char* prompt, int w, int h, int steps);

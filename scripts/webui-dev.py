@@ -17,7 +17,8 @@ fixed files, some in subfolders, with a family; some with trigger words, a stren
 lookup and preview routes, and the tokens route, kept in memory) and sd-server's sampler and scheduler lists
 are fakes too, so the Generate tab and the preset editor work without a console. A lookup of a LoRA named
 "mystery" answers not_found, "offline" a 502 and "slow" takes two seconds; any other finds an entry. It also serves docs/MODELS.md
-and docs/API.md from this checkout for the Help tab. --mock-models alone fakes only these, not the downloads. Everything else is still forwarded. Without the flag the real console answers
+and docs/API.md from this checkout for the Help tab. POST /ps5sd/v1/app/fit answers the app's LoRA check only:
+the LoRA krea/famegrid-spice.safetensors (1.56 GB) next to a preset of Krea-2-Turbo-Q4_K_M.gguf is too_big. --mock-models alone fakes only these, not the downloads. Everything else is still forwarded. Without the flag the real console answers
 (an old app answers 404 and the page hides the download parts). Words in a URL steer the mock:
 "fail" makes the download fail at 30 percent, "big" makes it 8 GB, "slow" makes it slow, "429" makes it wait
 at 55 percent with the note the app shows after an HTTP 429 (its error field while it runs).
@@ -609,6 +610,39 @@ class MockModels:
         return None
 
 
+POOL = 12280922112  # the console's memory pool (app.log's Vulkan0 total)
+RUN_RESERVE = 4 << 30  # mem_fit.hpp's kRunReserve
+
+
+def mock_fit(models, loras, body):
+    """POST /ps5sd/v1/app/fit for --mock-models: only the LoRA check of mem_fit.cpp (lora_refusal). The
+    loaded entry's largest file stands for the weights; LoRAs count next to a GGUF. Any size fits."""
+    try:
+        j = json.loads(body or b"{}")
+    except ValueError:
+        j = None
+    if not isinstance(j, dict) or not j.get("width") or not j.get("height"):
+        return 400, {"error": {"code": "bad_request", "message": "the body needs \"width\" and \"height\""}}
+    with models.lock:
+        e = models._find(models.loaded) or {"files": []}
+        sizes = [(models.files.get(f, 0), f) for f in e["files"]]
+    weights, wfile = max(sizes) if sizes else (0, "")
+    lora = sum(loras.files.get(l.get("path", ""), (0, ""))[0] for l in j.get("lora") or [] if isinstance(l, dict))
+    out = {"verdict": "fits", "message": "", "family": "", "width": j["width"], "height": j["height"],
+           "frames": j.get("video_frames", 1)}
+    if lora and wfile.lower().endswith(".gguf") and weights + lora + RUN_RESERVE > POOL:
+        room = POOL - RUN_RESERVE - weights
+        out["verdict"] = "too_big"
+        out["message"] = ("Not enough memory for these LoRAs with this model: its weights (%.1f GB) and the LoRAs "
+                          "(%.1f GB) stay in memory during the run and leave %.1f GB of the console's %.1f GB. A run "
+                          "needs about %.1f GB, so PS5SD does not start it. " % (
+                              weights / 1e9, lora / 1e9, max(0, POOL - weights - lora) / 1e9, POOL / 1e9,
+                              RUN_RESERVE / 1e9)
+                          + ("With this model, LoRAs of up to %.1f GB together fit." % (int(room / 1e8) / 10)
+                             if room >= 1e8 else "This model leaves no room for a LoRA."))
+    return 200, out
+
+
 class MockLoras:
     """In-memory stand-in for GET /loras, DELETE /loras/<path>, the LoRA info, lookup and preview routes, the
     tokens route (GET and POST tokens; the token is kept here and never sent back), and sd-server's sampler
@@ -631,6 +665,8 @@ class MockLoras:
         "flux/slow-anime-flux.safetensors": (180 * MB, "FLUX.1"),
         "sd15/epi_noiseoffset2.safetensors": (81 * MB, "SD 1.5"),
         "mystery.safetensors": (12 * MB, ""),
+        # large enough that the fit mock refuses it next to Krea 2 (mem_fit.cpp's lora_refusal)
+        "krea/famegrid-spice.safetensors": (1560 * MB, "Krea 2"),
     }
     # the sidecars that exist from the start; the key names are the app's answers of GET loras/info
     INFO = {
@@ -1545,6 +1581,9 @@ class Handler(BaseHTTPRequestHandler):
             src = open(VERSION_HPP, encoding="utf-8").read()
             version = re.search(r'PS5SD_VERSION "([^"]*)"', src).group(1)
             self._json(200, {"name": "PS5SD", "version": version, "sd_cpp": {"version": "mock", "commit": "mock"}})
+            return
+        if self.models is not None and self.command == "POST" and self.path.split("?")[0] == APP + "fit":
+            self._json(*mock_fit(self.models, self.loras, body))
             return
         if self.models is not None and self.models.standby and not self.path.startswith("/ps5sd/"):
             with self.models.lock:

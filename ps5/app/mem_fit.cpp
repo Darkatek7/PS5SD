@@ -2,6 +2,7 @@
 #include "mem_fit.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 
@@ -93,6 +94,16 @@ bool fit_query_from_body(const std::string & body, FitQuery & q, std::string & e
     const auto flag    = j.find("control");
     q.control          = (control != j.end() && control->is_string() && !control->get<std::string>().empty()) ||
                 (flag != j.end() && flag->is_boolean() && flag->get<bool>());
+    // the web UI's LoRA list: [{"path", "multiplier"}]
+    q.loras.clear();
+    const auto loras = j.find("lora");
+    if (loras != j.end() && loras->is_array()) {
+        for (const auto & l : *loras) {
+            if (l.is_object() && l.contains("path") && l["path"].is_string() && !l["path"].get<std::string>().empty()) {
+                q.loras.push_back(l["path"].get<std::string>());
+            }
+        }
+    }
     q.pass_width  = q.width;
     q.pass_height = q.height;
     const auto hr = j.find("hires");
@@ -153,6 +164,99 @@ std::string fit_json(const FitQuery & q, const FitAnswer & a) {
                            { "height", q.pass_height },
                            { "frames", q.frames } }
         .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+namespace {
+
+// Bits per weight of a --type (ggml's block sizes); 0 for a name not known.
+double type_bits(std::string t) {
+    std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+    static const struct {
+        const char * name;
+        double       bits;
+    } kTypes[] = {
+        { "f32", 32 },     { "f16", 16 },     { "bf16", 16 },   { "q8_0", 8.5 },   { "q6_k", 6.5625 },
+        { "q5_1", 6 },     { "q5_0", 5.5 },   { "q5_k", 5.5 },  { "q4_1", 5 },     { "q4_0", 4.5 },
+        { "q4_k", 4.5 },   { "iq4_nl", 4.5 }, { "iq4_xs", 4.25 }, { "q3_k", 3.4375 }, { "q2_k", 2.625 },
+    };
+    for (const auto & k : kTypes) {
+        if (t == k.name) {
+            return k.bits;
+        }
+    }
+    return 0;
+}
+
+bool ends_with_ci(const std::string & s, const std::string & end) {
+    if (s.size() < end.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < end.size(); i++) {
+        if (std::tolower((unsigned char) s[s.size() - end.size() + i]) != std::tolower((unsigned char) end[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Bytes as a file list shows them: "7.2 GB". down rounds down, for a limit.
+std::string gb_text(double bytes, bool down = false) {
+    const double gb = bytes / 1e9;
+    char         buf[32];
+    std::snprintf(buf, sizeof buf, "%.1f GB", down ? std::floor(gb * 10) / 10 : gb);
+    return buf;
+}
+
+}  // namespace
+
+ModelWeights model_weights(const std::vector<std::string> & args) {
+    std::string diffusion, model, type, mode;
+    for (size_t i = 0; i < args.size(); i++) {
+        std::string key = args[i], value;
+        const size_t eq = key.find('=');
+        if (key.rfind("--", 0) == 0 && eq != std::string::npos) {
+            value = key.substr(eq + 1);
+            key.erase(eq);
+        } else if (i + 1 < args.size()) {
+            value = args[i + 1];
+        }
+        if (key == "--diffusion-model") {
+            diffusion = value;
+        } else if (key == "--model" || key == "-m") {
+            model = value;
+        } else if (key == "--type") {
+            type = value;
+        } else if (key == "--lora-apply-mode") {
+            mode = value;
+        }
+    }
+    ModelWeights w;
+    w.file             = !diffusion.empty() ? diffusion : model;
+    const bool   gguf  = ends_with_ci(w.file, ".gguf");
+    const double bits  = type_bits(type);
+    const bool   quant = bits > 0 && bits < 16;
+    // --type converts the weights of a checkpoint (16 bits, mostly) while loading; a GGUF's stay as stored
+    if (!gguf && bits > 0) {
+        w.scale = bits / 16;
+    }
+    // sd.cpp's "auto": at runtime when any weight is quantized
+    w.lora_at_runtime = mode == "at_runtime" || (mode != "immediately" && (gguf || quant));
+    return w;
+}
+
+std::string lora_refusal(uint64_t weights_bytes, uint64_t lora_bytes, uint64_t pool_bytes) {
+    if (lora_bytes == 0 || pool_bytes == 0 || weights_bytes + lora_bytes + kRunReserve <= pool_bytes) {
+        return "";
+    }
+    const double left = (double) pool_bytes - (double) weights_bytes - (double) lora_bytes;
+    const double room = (double) pool_bytes - (double) kRunReserve - (double) weights_bytes;
+    std::string  text = "Not enough memory for these LoRAs with this model: its weights (" + gb_text(weights_bytes) +
+                       ") and the LoRAs (" + gb_text(lora_bytes) + ") stay in memory during the run and leave " +
+                       gb_text(std::max(0.0, left)) + " of the console's " + gb_text(pool_bytes) +
+                       ". A run needs about " + gb_text(kRunReserve) + ", so PS5SD does not start it. ";
+    text += room >= 0.1e9 ? "With this model, LoRAs of up to " + gb_text(room, true) + " together fit."
+                          : "This model leaves no room for a LoRA.";
+    return text;
 }
 
 }  // namespace ps5sd

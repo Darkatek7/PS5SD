@@ -249,6 +249,12 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   `patches/sdcpp/0089` takes `template` and `negative_template` in an `img_gen` or `vid_gen` body (strings, at
   most 8000 bytes) and writes them into the saved image's parameters (`Template: ...`, `Negative Template: ...`
   in the text, `"ps5sd": {"template", "negative_template"}` in the JSON); the web UI's Use all reads them back.
+  `patches/sdcpp/0090` adds the hook `sd_activity_job_allowed`: `ActivityJob::begin()` asks it right before a
+  generation, with the LoRA files of the request, and a refused job fails with the app's reason (code
+  `out_of_memory`, no second try). `main.cpp` refuses a run whose LoRAs stay next to quantized weights and
+  leave less than 4 GiB of the pool (`lora_refusal` in `mem_fit.cpp`, tested in `ps5/app/tests/`):
+  Krea 2 Turbo with a LoRA of 1.56 GB ended the title (docs/CONSOLE.md). `POST /ps5sd/v1/app/fit` gives the
+  same answer for the web UI's LoRA list before the run.
   `prompt_books.hpp` keeps the prompt collections (`/data/PS5SD/promptbooks.json`) and `prompt_expand.hpp` expands
   `{a|b}`, `__name__` and `__lora__` for `POST /ps5sd/v1/app/prompts/expand`; the page does the same in
   `js/09f-wildcards.js`. Both are tested in `ps5/app/tests/`.

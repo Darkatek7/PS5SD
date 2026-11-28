@@ -134,6 +134,7 @@
     save('neg', $('neg').value);
     save('set.' + (st.mkey || '_'), JSON.stringify(getForm()));
     summary();
+    scheduleFit();  // a LoRA added, removed or turned off changes what fits
   }
 
   // The one-line summary on each settings group's row (the group is open or shut).

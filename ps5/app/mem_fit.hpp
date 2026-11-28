@@ -15,13 +15,15 @@
 //
 // So the answer is "fits", "tight" (larger than anything measured, or than
 // any run so far: it may fail, and a restart of PS5SD gives the most room)
-// or "too_big" (measured not to fit). It warns; it never blocks a run.
+// or "too_big" (measured not to fit). It warns; it never blocks a run. The one exception is LoRAs that
+// stay next to the weights and leave too little for the run (lora_refusal, below).
 //
 // No console code in here, so ps5/app/tests builds it on the PC.
 #pragma once
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace ps5sd {
 
@@ -35,6 +37,7 @@ struct FitQuery {
     bool        control = false;   // a guide image (ControlNet): its own limits ("<family> + ControlNet")
     int64_t     largest_ok = 0;    // width x height of the largest run that worked since the model loaded
     bool        other_model_before = false;  // another model ran in this start of PS5SD
+    std::vector<std::string> loras;  // the paths of the request's "lora" list, as the web UI sends them
 };
 
 struct FitAnswer {
@@ -51,5 +54,29 @@ FitAnswer check_fit(const FitQuery & q);
 
 // {"verdict", "message", "family", "width", "height", "frames"}
 std::string fit_json(const FitQuery & q, const FitAnswer & a);
+
+// LoRAs next to the weights: the one check that stops a run (sd_activity_job_allowed in main.cpp), and
+// the fit hint says it before the run.
+//
+// sd.cpp merges a LoRA into the weights when they are not quantized. When they are (a GGUF, or a
+// checkpoint loaded with --type), it keeps the LoRA next to them for the run ("apply lora at runtime"),
+// and the LoRA takes its size in the memory pool. PS5SD ended in the first step when Krea 2 Turbo Q4_K_M
+// (7.22 GB) ran with a LoRA of 1.56 GB: weights and LoRA left 3.26 GiB of the 11.44 GiB pool for the run.
+// Without the LoRA 4.72 GiB were left, and it ran (docs/CONSOLE.md, "Krea 2 with a LoRA of 1.56 GB").
+// So the weights and such LoRAs must leave kRunReserve, about the middle of the two.
+constexpr uint64_t kRunReserve = 4ull << 30;
+
+struct ModelWeights {
+    std::string file;                     // the diffusion model: --diffusion-model, else --model or -m
+    double      scale = 1.0;              // bytes in memory per byte of the file (--type converts while loading)
+    bool        lora_at_runtime = false;  // LoRAs stay next to the weights instead of being merged into them
+};
+
+// From a model's sd-server arguments (ModelEntry::args).
+ModelWeights model_weights(const std::vector<std::string> & args);
+
+// "" when the weights and the LoRAs leave kRunReserve of the pool; else why the run does not start, with
+// the LoRA size that fits next to these weights.
+std::string lora_refusal(uint64_t weights_bytes, uint64_t lora_bytes, uint64_t pool_bytes);
 
 }  // namespace ps5sd

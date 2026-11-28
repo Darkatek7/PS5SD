@@ -1712,3 +1712,29 @@ With 1.8.5, Retry on both, about 20 minutes later: the 1.56 GB LoRA went on from
 twice, and the row said "Civitai limits downloads for now (HTTP 429); trying again in N s". Then it finished
 on its own: 611 s for the file. One piece's write through ftpsrv failed after the pause (the idle connection
 was closed) and went through on the second try.
+
+## Krea 2 with a LoRA of 1.56 GB (2026-11-22)
+
+PS5SD 1.8.5, Krea 2 Turbo Q4_K_M (7.22 GB) with Qwen3-VL 4B Q4_K_M and the Wan 2.1 VAE (the preset of
+`docs/MODELS.md`), 1024x1024, 8 steps, from the web UI. Read from `app.log` afterwards; not run again.
+
+| Request | What happened | Pool free after |
+|---|---|---|
+| right after a start, no LoRA | 145.1 s | 4.20 GiB in 14 parts, the largest 1.00 GiB |
+| the next one, with Famegrid-Spice-Preview-V2 (1.56 GB) | PS5SD ended in the first step | |
+
+- The model is quantized, so sd.cpp keeps a LoRA next to the weights for the run ("apply lora at runtime")
+  instead of merging it into them.
+- The second request loaded the LoRA (0.33 s) and the text encoder again (two buffers of about 1 GiB, each of
+  2 blocks), and ended after "step 0/8" of the sampling. No exception and no assertion was logged: the title
+  ended at once, with nothing the server could catch.
+- The weights (6.72 GiB) and the LoRA (1.45 GiB) left 3.26 GiB of the 11.44 GiB pool for the run. Without the
+  LoRA, 4.72 GiB were left, and the run went through.
+
+Since `patches/sdcpp/0090`, PS5SD does not start a run whose LoRAs stay next to the weights and leave less
+than 4 GiB of the pool, about the middle of the two (`lora_refusal` in `ps5/app/mem_fit.cpp`). The weights
+are the diffusion model's file (scaled for a checkpoint loaded with `--type`), the LoRAs their files. The job
+fails with the code `out_of_memory` and says which LoRA size fits; the hint under Generate says it before the
+run. With Krea 2 Q4_K_M, LoRAs of up to 0.7 GB fit together; FLUX.2 Klein 9B Q4_0 (5.62 GB) leaves room for
+2.3 GB. Not measured yet: Krea 2 with a LoRA of 0.5 to 0.7 GB, and where between 3.26 and 4.72 GiB the limit
+lies.

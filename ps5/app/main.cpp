@@ -1410,6 +1410,48 @@ std::string current_checkpoint() {
     return g_library.find(active[0], entry, ignored) ? entry.id : active[0];
 }
 
+// The size of a regular file, 0 when there is none.
+uint64_t regular_file_bytes(const std::string & path) {
+    struct stat s;
+    return stat(path.c_str(), &s) == 0 && S_ISREG(s.st_mode) ? (uint64_t) s.st_size : 0;
+}
+
+// A LoRA's size. The server hands over paths as sd.cpp resolved them (resolved); the fit request names a
+// file in kLoras as the web UI lists it, which may not leave that folder.
+uint64_t lora_file_bytes(const std::string & name, bool resolved) {
+    if (resolved) {
+        return regular_file_bytes(name);
+    }
+    if (name.empty() || name[0] == '/' || name.find("..") != std::string::npos) {
+        return 0;
+    }
+    return regular_file_bytes(std::string(kLoras) + "/" + name);
+}
+
+// Why a run with these LoRAs does not start on the loaded model, "" when it may (lora_refusal in
+// mem_fit.hpp). LoRAs that sd.cpp merges into the weights take no memory of their own.
+std::string lora_memory_refusal(const std::vector<std::string> & loras, bool resolved) {
+    if (loras.empty()) {
+        return "";
+    }
+    const std::string id = loaded_id();
+    ModelEntry        entry;
+    std::string       ignored;
+    if (id.empty() || !g_library.find(id, entry, ignored)) {
+        return "";
+    }
+    const ModelWeights w = model_weights(entry.args);
+    if (!w.lora_at_runtime || w.file.empty()) {
+        return "";
+    }
+    uint64_t lora = 0;
+    for (const std::string & l : loras) {
+        lora += lora_file_bytes(l, resolved);
+    }
+    const auto weights = (uint64_t) ((double) regular_file_bytes(w.file) * w.scale);
+    return lora_refusal(weights, lora, (uint64_t) sceKernelGetDirectMemorySize());
+}
+
 }  // namespace
 
 // sd-server's activity hooks (server_hooks.h), called around every request's
@@ -1417,6 +1459,27 @@ std::string current_checkpoint() {
 // inside the link's archive group lld could take the server's weak no-ops
 // instead. The server sets its own progress and log callbacks, so the
 // progress reaches the app only through these.
+
+// A run whose LoRAs stay next to the weights and leave too little memory does not start: PS5SD ended in
+// the first step of Krea 2 Turbo Q4_K_M with a LoRA of 1.56 GB (mem_fit.hpp, patches/sdcpp/0090). The
+// server then fails the job with this reason and calls sd_activity_job_end, which shows it.
+extern "C" int sd_activity_job_allowed(const char * kind, const char * const * loras, int lora_count, char * reason,
+                                       size_t reason_size) {
+    std::vector<std::string> paths;
+    for (int i = 0; i < lora_count; i++) {
+        if (loras[i] != nullptr && loras[i][0] != '\0') {
+            paths.push_back(loras[i]);
+        }
+    }
+    const std::string why = lora_memory_refusal(paths, true);
+    if (why.empty()) {
+        return 1;
+    }
+    std::printf("ps5sd: request %s refused: %s\n", kind, why.c_str());
+    std::snprintf(reason, reason_size, "%s", why.c_str());
+    return 0;
+}
+
 extern "C" void sd_activity_job_begin(const char * kind, const char * prompt, int w, int h, int steps) {
     std::printf("ps5sd: request %s, %dx%d, %d steps\n", kind, w, h, steps);
     g_job_size = (int64_t) w * h;
@@ -2200,8 +2263,10 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
             q.family             = !id.empty() && g_library.find(id, entry, ignored) ? model_family(entry) : "";
             q.largest_ok         = g_largest_ok;
             q.other_model_before = g_model_loads > 1;
-            out                  = fit_json(q, check_fit(q));
-            status               = 200;
+            // LoRAs that leave too little memory: the run would not start (sd_activity_job_allowed)
+            const std::string lora_why = lora_memory_refusal(q.loras, false);
+            out    = fit_json(q, lora_why.empty() ? check_fit(q) : FitAnswer{ "too_big", lora_why });
+            status = 200;
         }
     } else if (m == "GET" && p == "loras") {
         out    = loras_json(kLoras);
