@@ -977,55 +977,59 @@ Json civitai_image_meta(const Json & meta) {
     }
     const double cfg = num_of(meta, "cfgScale");
     if (cfg > 0 && cfg <= 100) {
-        o["cfg"] = cfg;
+        o["cfg"] = std::round(cfg * 100) / 100;
     }
     const std::string sampler = meta_text(meta, "sampler", 64, true);
     if (!sampler.empty()) {
         o["sampler"] = sampler;
     }
-    const std::string scheduler = meta_text(meta, "Schedule type", 64, true);
+    // A1111's "Schedule type", or ComfyUI's "scheduler" ("karras", "normal")
+    std::string scheduler = meta_text(meta, "Schedule type", 64, true);
+    if (scheduler.empty()) {
+        scheduler = meta_text(meta, "scheduler", 64, true);
+    }
     if (!scheduler.empty()) {
         o["scheduler"] = scheduler;
     }
     if (whole_in(meta, "seed", 0, INT64_MAX, v)) {
         o["seed"] = v;
     }
-    // "Size": "832x1216"
+    // A1111's "Size": "832x1216", or ComfyUI's "width" and "height"
     const std::string size = str_of(meta, "Size");
     const size_t      x    = size.find('x');
-    if (x != std::string::npos) {
-        const Json wh = { { "w", size.substr(0, x) }, { "h", size.substr(x + 1) } };
-        int64_t    w = 0, h = 0;
-        if (whole_in(wh, "w", 64, 8192, w) && whole_in(wh, "h", 64, 8192, h)) {
-            o["width"]  = w;
-            o["height"] = h;
-        }
+    const Json wh = x != std::string::npos ? Json{ { "width", size.substr(0, x) }, { "height", size.substr(x + 1) } } : meta;
+    int64_t    w = 0, h = 0;
+    if (whole_in(wh, "width", 64, 4096, w) && whole_in(wh, "height", 64, 4096, h)) {  // the server's sizes
+        o["width"]  = w;
+        o["height"] = h;
     }
     if (whole_in(meta, "Clip skip", 1, 12, v) || whole_in(meta, "clipSkip", 1, 12, v)) {
         o["clip_skip"] = v;
     }
-    const auto res = meta.find("resources");
-    if (res != meta.end() && res->is_array()) {
-        Json loras = Json::array();
+    // the LoRAs: A1111's "resources" ({"name", "type", "weight"}), ComfyUI's "additionalResources" ({"name",
+    // "type", "strength"}, the name a file name)
+    Json loras = Json::array();
+    for (const char * key : { "resources", "additionalResources" }) {
+        const auto res = meta.find(key);
+        if (res == meta.end() || !res->is_array()) {
+            continue;
+        }
         for (const Json & r : *res) {
-            if (loras.size() >= 10) {
-                break;
-            }
             const std::string type = r.is_object() ? lower_of(str_of(r, "type")) : std::string();
             const std::string name = r.is_object() ? meta_text(r, "name", 200, true) : std::string();
-            if ((type != "lora" && type != "locon" && type != "lycoris") || name.empty()) {
+            if ((type != "lora" && type != "locon" && type != "lycoris") || name.empty() || loras.size() >= 10) {
                 continue;
             }
-            Json l = { { "name", name } };
-            const double w = num_of(r, "weight");
+            Json         l = { { "name", name } };
+            const double w = r.contains("weight") ? num_of(r, "weight") : num_of(r, "strength");
             if (w != 0 && w >= -10 && w <= 10) {
-                l["weight"] = w;
+                l["weight"] = std::round(w * 100) / 100;
             }
             loras.push_back(l);
         }
-        if (!loras.empty()) {
-            o["loras"] = loras;
-        }
+    }
+    if (!loras.empty()) {
+        o["loras"] = loras;
     }
     return o.empty() ? Json(nullptr) : o;
 }
@@ -1276,6 +1280,11 @@ std::string sidecar_hf_repo(const Json & sidecar) {
 
 bool note_lora_source(const std::string & file, const std::string & source, const std::string & civitai_version,
                       std::string & error) {
+    // a tokenizer's .json would be its own sidecar
+    if (!is_model_file_name(base_name_of(file))) {
+        error = "not a model file: " + file;
+        return false;
+    }
     return update_sidecar(file, [&](Json & sc) {
         Json & ps    = ps5sd_of(sc);
         ps["source"] = source;
@@ -1525,6 +1534,7 @@ int info_post(const Target & t, const std::string & dir, const std::string & rel
                 bool        ignored = false;
                 std::string e;
                 apply_info_post(sc, j, ignored, e);
+                ps5sd_of(sc);  // the key says the file is ours (remove_model_extras)
             }, error)) {
             out = err_json(error, "server_error");
             return 500;

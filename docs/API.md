@@ -422,9 +422,11 @@ absolute path or a name that is not a model file is a `400` (`invalid_request`).
 - `hf` is `{"repo", "url"}` for a LoRA found on Hugging Face. Its `images` have no `nsfw_level`.
 - An image from Civitai has `full`, the whole picture (`url` is 450 pixels wide), and `meta` when Civitai knows
   what it was made with (since 1.8.6): `prompt` (at most 6000 bytes), `negative` (at most 3000), `steps`, `cfg`,
-  `sampler` and `scheduler` (AUTOMATIC1111's names, as Civitai has them: `DPM++ 2M Karras`, `Karras`), `seed`,
-  `width` and `height` (from `Size`), `clip_skip`, and `loras` (at most 10, by their name on Civitai). Only
-  what is there and makes sense; a lookup from before 1.8.6 kept none.
+  `sampler` and `scheduler` (the names as Civitai has them: AUTOMATIC1111's `DPM++ 2M Karras` and `Karras`, or
+  ComfyUI's `normal`), `seed`, `width` and `height` (64 to 4096), `clip_skip`, and `loras` (at most 10, by the
+  name Civitai gives, which may be a file name). Civitai sends A1111's keys (`Size`, `Schedule type`, `resources`)
+  or ComfyUI's (`width`, `height`, `scheduler`, `additionalResources`); both are read. Only what is there and
+  makes sense; a lookup from before 1.8.6 kept none.
 - `lookup` is `found` or `not_found`, after a lookup.
 - `POST` merges the fields of its body into the info file and creates it. `trigger`, `notes` and `description` are
   strings of at most 20000 bytes (`trigger` becomes the list, see below); `weight` is a number from -100 to 100, or `null` or `0` to clear it. The rest

@@ -9075,7 +9075,7 @@
       },
       "ImageMeta": {
         "type": "object",
-        "description": "What an example image was made with, from Civitai's `meta` of the image (since 1.8.6). Only what is there and makes sense. `sampler` and `scheduler` are AUTOMATIC1111's names as Civitai has them; the web UI maps them to stable-diffusion.cpp's.",
+        "description": "What an example image was made with, from Civitai's `meta` of the image (since 1.8.6): AUTOMATIC1111's keys (`Size`, `Schedule type`, `resources`) or ComfyUI's (`width`, `height`, `scheduler`, `additionalResources`). Only what is there and makes sense. `sampler` and `scheduler` are the names as Civitai has them; the web UI maps them to stable-diffusion.cpp's.",
         "properties": {
           "prompt": {
             "type": "string",
@@ -9100,7 +9100,7 @@
           },
           "scheduler": {
             "type": "string",
-            "description": "AUTOMATIC1111's `Schedule type`.",
+            "description": "AUTOMATIC1111's `Schedule type`, or ComfyUI's `scheduler`.",
             "example": "Karras"
           },
           "seed": {
@@ -9109,11 +9109,15 @@
           },
           "width": {
             "type": "integer",
-            "description": "From `Size`."
+            "minimum": 64,
+            "maximum": 4096,
+            "description": "From `Size`, or `width`."
           },
           "height": {
             "type": "integer",
-            "description": "From `Size`."
+            "minimum": 64,
+            "maximum": 4096,
+            "description": "From `Size`, or `height`."
           },
           "clip_skip": {
             "type": "integer",
@@ -9123,7 +9127,7 @@
           "loras": {
             "type": "array",
             "maxItems": 10,
-            "description": "The LoRAs Civitai lists among the image's resources, by their name on Civitai.",
+            "description": "The LoRAs Civitai lists among the image's resources, by the name it gives (a name on Civitai, or a file name).",
             "items": {
               "type": "object",
               "properties": {

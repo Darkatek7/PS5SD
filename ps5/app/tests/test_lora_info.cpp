@@ -4,6 +4,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lora_info.hpp"
+#include "download_core.hpp"
 
 #include <unistd.h>
 
@@ -815,6 +816,19 @@ void test_meta() {
     check(!m["loras"][1].contains("weight"), "meta: a LoRA without a weight");
     check(!m.contains("Model"), "meta: other keys go");
 
+    // the shape of a picture made with ComfyUI (as Civitai sends it for Pixel Art XL's examples)
+    const Json comfy = civitai_image_meta(Json::parse(R"({"steps": 20, "width": 1024, "height": 1024, "sampler": "Euler a",
+        "cfgScale": 8, "scheduler": "normal", "prompt": "a small house", "models": ["base.safetensors"],
+        "additionalResources": [{"name": "pixel-art-xl-v1.1.safetensors", "type": "lora", "strength": 1.0000000000000002,
+                                 "strengthClip": 1}]})"));
+    eq(comfy["width"], 1024, "comfy width");
+    eq(comfy["height"], 1024, "comfy height");
+    eq(comfy["scheduler"], "normal", "comfy scheduler");
+    eq(comfy["loras"][0]["name"], "pixel-art-xl-v1.1.safetensors", "comfy lora name");
+    eq(comfy["loras"][0]["weight"], 1.0, "comfy lora strength, rounded");
+    check(!comfy.contains("seed"), "comfy: no seed");
+    check(civitai_image_meta(Json::parse(R"({"Size": "8192x8192"})")).is_null(), "meta: a size the server does not take");
+
     check(civitai_image_meta(Json()).is_null(), "meta null");
     check(civitai_image_meta(Json::object()).is_null(), "meta empty");
     check(civitai_image_meta(Json::parse(R"({"steps": 0, "cfgScale": 0, "seed": -1, "Size": "big", "Clip skip": 40,
@@ -962,6 +976,18 @@ void test_model_routes(const fs::path & root) {
     eq(out, "RIFFwebp", "ours wins over A1111's <stem>.png");
     eq(slurp(root / "lp/l.png"), "A1111's own", "A1111's file stays");
 
+    // a download's source never goes into a tokenizer's .json (it would be its own sidecar)
+    put(root / "models/tokenizers/tok.json", R"({"model": {"type": "BPE"}})");
+    std::string error;
+    check(!note_lora_source((root / "models/tokenizers/tok.json").string(), hf_link, "", error), "no source for a tokenizer");
+    eq(slurp(root / "models/tokenizers/tok.json"), R"({"model": {"type": "BPE"}})", "the tokenizer stays as it was");
+
+    // notes alone make the sidecar ours: deleting the model takes it along
+    put(root / "models/fresh.gguf", "f");
+    eq(model_info_post(dir, "fresh.gguf", "", R"({"notes": "mine"})", out), 200, "notes on a fresh model");
+    remove_model_extras((root / "models/fresh.gguf").string());
+    check(!fs::exists(root / "models/fresh.json"), "a sidecar with only notes goes with the model");
+
     // deleting a model: our sidecar and previews go, another JSON stays
     remove_model_extras((root / "models" / rel).string());
     check(!fs::exists(root / "models/diffusion_models/test-model.json") &&
@@ -973,6 +999,21 @@ void test_model_routes(const fs::path & root) {
     remove_model_extras((root / "models/config.safetensors").string());
     check(fs::exists(root / "models/config.json") && !fs::exists(root / "models/config.preview.webp"),
           "a JSON that is not ours stays");
+}
+
+// Every file of the starter catalog is looked up by its link, never by a hash of many GB: the link names a
+// Hugging Face repository or a Civitai version.
+void test_catalog_links() {
+    int files = 0;
+    for (const CatalogEntry & e : catalog()) {
+        for (const CatalogFile & f : e.files) {
+            const Json sc = { { "ps5sd", { { "source", f.url } } } };
+            check(!sidecar_hf_repo(sc).empty() || !sidecar_civitai_version(sc).empty(),
+                  std::string("a catalog link to look up by: ") + f.url);
+            files++;
+        }
+    }
+    check(files > 10, "the catalog has files");
 }
 
 }  // namespace
@@ -995,6 +1036,7 @@ int main() {
     test_meta();
     test_markdown();
     test_model_routes(root);
+    test_catalog_links();
     test_tokens(root);
     fs::remove_all(root);
     if (failures != 0) {

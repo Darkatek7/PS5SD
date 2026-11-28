@@ -1010,6 +1010,9 @@ int preview_set_route(bool model, const std::string & rel, const std::string & b
 // A model came from a link (not the catalog's): its sidecar keeps the link, and Civitai or Hugging Face
 // fill in the rest when the link names a model there.
 void after_model_download(const std::string & url, const std::string & dest) {
+    if (!is_model_file_name(dest.substr(dest.rfind('/') + 1))) {
+        return;  // a tokenizer: no info file
+    }
     Source      src;
     std::string error;
     const bool  civitai = classify_url(url, src, error) && src.kind == "civitai";

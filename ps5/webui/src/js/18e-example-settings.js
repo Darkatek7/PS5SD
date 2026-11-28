@@ -51,14 +51,25 @@
   // A name as the matching compares it: lower case, letters and digits only.
   function looseName(s) { return String(s || '').toLowerCase().replace(/\.(gguf|safetensors|ckpt|sft|pt|bin)$/, '').replace(/[^a-z0-9]/g, ''); }
 
-  // The installed LoRA a name of Civitai means (a <lora:NAME:w> or a resource), or null.
+  // The installed LoRA a name of Civitai means (a <lora:NAME:w> or a resource), or null: the same name, else
+  // the longest installed name (6 letters or more) that it starts with, as pixel-art-xl-v1.1 for pixel-art-xl.
   function loraByName(name) {
-    var want = looseName(name), list = loraList || [];
+    var want = looseName(name), list = loraList || [], best = null, bestLen = 0;
     if (!want) return null;
     for (var i = 0; i < list.length; i++) {
-      if (looseName(baseName(list[i].path)) === want || looseName(list[i].name) === want) return list[i];
+      var a = looseName(baseName(list[i].path)), b = looseName(list[i].name);
+      if (a === want || b === want) return list[i];
+      var n = Math.max(a.length >= 6 && want.indexOf(a) === 0 ? a.length : 0, b.length >= 6 && want.indexOf(b) === 0 ? b.length : 0);
+      if (n > bestLen) { best = list[i]; bestLen = n; }
     }
-    return null;
+    return best;
+  }
+
+  // Does a name of Civitai mean this LoRA? self: its names (loose); the same name, or one that starts with one.
+  function isSelf(name, self) {
+    var n = looseName(name);
+    for (var k in self) if (self.hasOwnProperty(k) && (n === k || (k.length >= 6 && n.indexOf(k) === 0))) return true;
+    return false;
   }
 
   // The form's values of a picture: the prompt without <lora:...>, the LoRAs that are installed, and what
@@ -73,7 +84,7 @@
       x.loras.push({ path: l.path, m: w });
     }
     function want(name, w) {
-      var l = lora && mine[looseName(name)] ? lora : loraByName(name);
+      var l = lora && isSelf(name, mine) ? lora : loraByName(name);
       var weight = Number(w);
       if (isNaN(weight) || !isFinite(weight)) weight = 0;
       if (l) addLora(l, weight || loraWeight(l.path) || 1);
@@ -129,7 +140,9 @@
     // a model's: loaded unless one of its presets is (the same file)
     var m = f.model ? f.l : null;
     var loaded = st.mdl && st.mdl.loaded && !st.mdl.standby ? findModel(st.mdl.loaded) : null;
-    if (m && !(loaded && loaded.model_path === m.model_path) && !st.sw && !(m.missing && m.missing.length)) {
+    // one that cannot load (a part of a model, a format the PS5 cannot run): the settings alone
+    var loads = m && !m.part && !(m.format && !m.format.loads) && !(m.missing && m.missing.length);
+    if (m && loads && !(loaded && loaded.model_path === m.model_path) && !st.sw) {
       st.pendingInfo = { id: m.id, name: name, example: { meta: meta, x: x } };
       toast('Loading ' + titleOf(m) + '. The prompt and the settings of ' + name + ' follow when it is ready.', 6000);
       useModel(m);

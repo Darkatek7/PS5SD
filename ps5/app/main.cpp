@@ -2548,7 +2548,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
             std::printf("ps5sd: deleted model %s (%zu file(s), %zu kept)\n", id.c_str(), deleted.size(), kept.size());
             for (const std::string & f : deleted) {
                 // a model file's info file and preview go with it (lora_info.hpp)
-                if (is_model_file_name(std::filesystem::u8path(f).filename().u8string())) {
+                if (is_model_file_name(f.substr(f.rfind('/') + 1))) {
                     remove_model_extras(f);
                 }
             }

@@ -257,9 +257,11 @@ void hf_to_sidecar(const Json & model, const std::string & repo, Json & sidecar,
 
 // What an example image was made with, from Civitai's "meta" of the image: {"prompt", "negative", "steps",
 // "cfg", "sampler", "scheduler", "seed", "width", "height", "clip_skip", "loras": [{"name", "weight"}]}.
-// Only what is there and makes sense; a number may come as a string. "sampler" and "scheduler" are
-// A1111's names as Civitai has them ("DPM++ 2M Karras", "Karras"); the web UI maps them. The prompt is
-// cut to 6000 bytes, the negative to 3000, a name to 200; at most 10 LoRAs. Null when nothing is left.
+// Civitai has two shapes: A1111's ("Size", "Schedule type", "resources") and one from ComfyUI ("width",
+// "height", "scheduler", "additionalResources" with "strength"); both are read. Only what is there and
+// makes sense; a number may come as a string. "sampler" and "scheduler" are the names as Civitai has them
+// ("DPM++ 2M Karras", "Karras", "normal"); the web UI maps them. The prompt is cut to 6000 bytes, the
+// negative to 3000, a name to 200; at most 10 LoRAs; a size is 64 to 4096. Null when nothing is left.
 Json civitai_image_meta(const Json & meta);
 // A model card (Hugging Face's README.md) as plain text: the YAML header, code blocks, images and
 // tables go, a link keeps its text, at most max_chars characters (as html_to_text).
@@ -282,7 +284,8 @@ std::string sidecar_civitai_version(const Json & sidecar);
 std::string sidecar_hf_repo(const Json & sidecar);
 
 // A download of a LoRA or a model finished: the sidecar gets ps5sd.source (the link it came from) and, for
-// a Civitai link, ps5sd.civitai.version_id ("" for another link). Creates the sidecar.
+// a Civitai link, ps5sd.civitai.version_id ("" for another link). Creates the sidecar. False for a file that
+// is not a model file (a tokenizer's .json would be its own sidecar).
 bool note_lora_source(const std::string & file, const std::string & source, const std::string & civitai_version,
                       std::string & error);
 

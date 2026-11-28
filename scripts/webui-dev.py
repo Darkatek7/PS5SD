@@ -368,7 +368,8 @@ class MockModels:
              "width": 1024, "height": 1024},
             {"prompt": "a red fox in fresh snow, morning light, <lora:ink-sketch:0.7>", "steps": 25, "cfg": 5.5,
              "sampler": "Euler a", "seed": 42, "width": 832, "height": 1216, "clip_skip": 2,
-             "loras": [{"name": "Ink Sketch", "weight": 0.7}, {"name": "Not Here Style", "weight": 0.5}]},
+             "loras": [{"name": "Ink Sketch", "weight": 0.7}, {"name": "Not Here Style", "weight": 0.5},
+                       {"name": "add-detail-xl-v2.safetensors", "weight": 0.3}]},
             {"prompt": "a portrait in a dark studio", "steps": 20, "cfg": 4, "sampler": "DPM++ 3M SDE",
              "scheduler": "Exponential", "seed": 7, "width": 896, "height": 1152},
         ]

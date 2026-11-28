@@ -335,7 +335,8 @@
     }
     var meta = im && im.meta;
     text($('li-pick-text'), n < 0 ? 'The preview on the console.'
-      : meta ? 'Picture ' + (n + 1) + ': ' + metaText(meta) : 'Picture ' + (n + 1) + '. Civitai does not say what it was made with.');
+      : meta ? 'Picture ' + (n + 1) + ': ' + metaText(meta)
+        : 'Picture ' + (n + 1) + '. Its settings are not known: Civitai does not say, or the info is older. Look up online asks again.');
     show('li-use', !!meta, 'inline-block');
     show('li-setprev', n >= 0, 'inline-block');
   }
