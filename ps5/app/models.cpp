@@ -776,6 +776,28 @@ std::string model_file(const ModelEntry & e) {
     return e.files.empty() ? "" : fs::u8path(e.files[0]).filename().u8string();
 }
 
+std::string model_path(const ModelEntry & e, const std::string & models_dir) {
+    std::string file;
+    for (const char * opt : { "--diffusion-model", "-m", "--model" }) {
+        for (size_t i = 0; file.empty() && i + 1 < e.args.size(); i++) {
+            if (e.args[i] == opt) {
+                file = e.args[i + 1];
+            }
+        }
+    }
+    if (file.empty() && !e.files.empty()) {
+        file = e.files[0];
+    }
+    if (file.empty()) {
+        return "";
+    }
+    const fs::path rel = fs::u8path(file).lexically_normal().lexically_relative(fs::u8path(models_dir).lexically_normal());
+    if (rel.empty() || !rel.is_relative() || *rel.begin() == "..") {
+        return "";
+    }
+    return rel.generic_u8string();
+}
+
 std::string part_reason(const ModelEntry & e) {
     if (e.kind != "file" || e.files.empty()) {
         return "";
@@ -870,7 +892,8 @@ std::string models_json(const ModelLibrary & library, const std::string & active
         if (!f.format.label.empty()) {
             format = { { "file", f.file }, { "label", f.format.label }, { "note", f.format.note }, { "loads", f.format.loads } };
         }
-        list.push_back({ { "id", e.id },
+        const std::string path = model_path(e, library.models_dir);
+        nlohmann::json    item = { { "id", e.id },
                          { "name", e.name },
                          { "kind", e.kind },
                          { "bytes", e.bytes },
@@ -884,7 +907,25 @@ std::string models_json(const ModelLibrary & library, const std::string & active
                          { "format", format },
                          { "prompt", e.prompt_starter },
                          { "negative", e.negative_starter },
-                         { "defaults", defaults } });
+                         { "defaults", defaults },
+                         { "model_path", path } };
+        // its info file and preview (lora_info.hpp), only when there
+        if (!path.empty()) {
+            const std::string file        = library.models_dir + "/" + path;
+            const bool        has_preview = !find_preview_on_disk(file).empty();
+            std::error_code   ec;
+            const bool        has_sidecar = fs::is_regular_file(fs::u8path(sidecar_path(file)), ec);
+            if (has_preview || has_sidecar) {
+                const nlohmann::json extras = lora_list_extras(has_sidecar ? read_sidecar(file) : nlohmann::json::object(),
+                                                               has_sidecar, has_preview);
+                for (const char * key : { "preview", "preview_nsfw_level", "info", "lookup" }) {
+                    if (extras.contains(key)) {
+                        item[key] = extras[key];
+                    }
+                }
+            }
+        }
+        list.push_back(item);
     }
     nlohmann::json out = { { "active", active }, { "loaded", loaded }, { "switching", switching },
                            { "standby", standby }, { "load_error", load_error_json() }, { "models", list } };

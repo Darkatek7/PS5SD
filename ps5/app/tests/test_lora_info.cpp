@@ -618,7 +618,7 @@ void test_lookup(const fs::path & root) {
     eq(v["base"], "stabilityai/stable-diffusion-xl-base-1.0", "hf base");
     eq(v["hf"]["repo"], "nerijs/pixel-art-xl", "hf repo");
     eq(v["lookup"], "found", "hf found");
-    eq(hf.asked.size(), 1u, "hf: one request, no hash");
+    eq(hf.asked.size(), 2u, "hf: the card and its README (none here), no hash");
     check(!v.contains("preview"), "hf card without images: no preview");
     // a private repository (401) is not fatal: the hash is tried
     Fake priv;
@@ -791,6 +791,190 @@ void test_list_extras() {
     check(!e.contains("preview"), "extras: no preview");
 }
 
+// Synthetic settings of an example image, in Civitai's shape (numbers as strings too).
+void test_meta() {
+    const Json meta = Json::parse(R"({"prompt": "a red fox in fresh snow, morning light", "negativePrompt": "blurry",
+        "steps": "25", "sampler": "DPM++ 2M Karras", "Schedule type": "Karras", "cfgScale": 6.5,
+        "seed": 1234567890123, "Size": "832x1216", "Clip skip": "2", "Model": "x",
+        "resources": [{"name": "fox-style", "type": "lora", "weight": 0.7}, {"name": "base", "type": "model"},
+                      {"name": "detail", "type": "LORA"}]})");
+    const Json m = civitai_image_meta(meta);
+    eq(m["prompt"], "a red fox in fresh snow, morning light", "meta prompt");
+    eq(m["negative"], "blurry", "meta negative");
+    eq(m["steps"], 25, "meta steps from a string");
+    eq(m["cfg"], 6.5, "meta cfg");
+    eq(m["sampler"], "DPM++ 2M Karras", "meta sampler as Civitai names it");
+    eq(m["scheduler"], "Karras", "meta scheduler");
+    eq(m["seed"], 1234567890123LL, "meta seed");
+    eq(m["width"], 832, "meta width from Size");
+    eq(m["height"], 1216, "meta height from Size");
+    eq(m["clip_skip"], 2, "meta clip skip from a string");
+    eq(m["loras"].size(), 2u, "meta: the LoRAs only");
+    eq(m["loras"][0]["name"], "fox-style", "meta lora name");
+    eq(m["loras"][0]["weight"], 0.7, "meta lora weight");
+    check(!m["loras"][1].contains("weight"), "meta: a LoRA without a weight");
+    check(!m.contains("Model"), "meta: other keys go");
+
+    check(civitai_image_meta(Json()).is_null(), "meta null");
+    check(civitai_image_meta(Json::object()).is_null(), "meta empty");
+    check(civitai_image_meta(Json::parse(R"({"steps": 0, "cfgScale": 0, "seed": -1, "Size": "big", "Clip skip": 40,
+        "sampler": "  ", "resources": "x"})")).is_null(), "meta: nothing that makes sense");
+    eq(civitai_image_meta(Json::parse(R"({"steps": "abc", "seed": "42"})")).dump(), R"({"seed":42})", "meta: bad steps, seed from a string");
+    eq(civitai_image_meta(Json::parse(R"({"sampler": "Euler\na"})"))["sampler"], "Euler a", "meta: one line");
+    Json big = { { "prompt", std::string(7000, 'p') }, { "negativePrompt", std::string(4000, 'n') } };
+    Json many = Json::array();
+    for (int i = 0; i < 12; i++) {
+        many.push_back({ { "name", "l" + std::to_string(i) }, { "type", "lora" } });
+    }
+    big["resources"] = many;
+    const Json cut   = civitai_image_meta(big);
+    eq(cut["prompt"].get<std::string>().size(), 6000u, "meta: prompt cut");
+    eq(cut["negative"].get<std::string>().size(), 3000u, "meta: negative cut");
+    eq(cut["loras"].size(), 10u, "meta: at most 10 LoRAs");
+
+    // the images of a version keep it, and the whole picture's link
+    Json version = Json::parse(kVersion);
+    version["images"][0]["meta"] = meta;
+    version["images"][1]["meta"] = nullptr;
+    Json sc = Json::object();
+    civitai_to_sidecar(version, Json(), sc, "t");
+    const Json & images = sc["ps5sd"]["images"];
+    eq(images[0]["meta"]["steps"], 25, "image meta kept");
+    check(!images[1].contains("meta"), "no meta, no key");
+    eq(images[0]["url"], kThumb0, "the thumbnail");
+    eq(images[0]["full"],
+       "https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/0770e5fc-4260-4e3c-a0ee-bf2253028e9f/original=true/1918193.jpeg",
+       "the whole picture");
+}
+
+void test_markdown() {
+    const std::string md = "---\nlicense: other\nbase_model: x/y\n---\n\n# A Test Model\n\nA **small** model for\n"
+                           "[tests](https://example.com/t) and ![a picture](https://example.com/p.png) more.\n\n"
+                           "```python\nimport secret_code\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+                           "## Use\n- step one\n* step two\n1. first\n> quoted\n<p align=\"center\">html</p>\n";
+    const std::string t  = markdown_to_text(md);
+    eq(t, "A Test Model\n\nA small model for tests and more.\n\nUse\n\n- step one\n- step two\n- first\nquoted\n\nhtml",
+       "markdown as text");
+    eq(markdown_to_text(""), "", "no markdown");
+    eq(markdown_to_text("[a] b [c](d)"), "[a] b c", "a bracket that is no link");
+    check(markdown_to_text(std::string(5000, 'w')).size() <= 2003, "markdown cut");
+}
+
+void test_model_routes(const fs::path & root) {
+    const std::string dir = (root / "models").string();
+    const std::string rel = "diffusion_models/test-model.gguf";
+    const std::string hf_link = "https://huggingface.co/someone/test-model-gguf/resolve/main/test-model.gguf";
+    const std::string api     = "https://huggingface.co/api/models/someone/test-model-gguf";
+    const std::string readme  = "https://huggingface.co/someone/test-model-gguf/raw/main/README.md";
+    const std::string picture = "https://huggingface.co/someone/test-model-gguf/resolve/main/images/a.png";
+    put(root / "models" / rel, "pretend weights of a model");
+    std::string out;
+
+    eq(model_info_get(dir, rel, "", out), 200, "model info");
+    eq(Json::parse(out)["path"], rel, "model info path");
+    check(!Json::parse(out).contains("source"), "no source");
+    eq(model_info_get(dir, rel, hf_link, out), 200, "model info with the catalog's link");
+    eq(Json::parse(out)["source"], hf_link, "the catalog's link is the source");
+    check(!fs::exists(root / "models/diffusion_models/test-model.json"), "a GET writes nothing");
+    eq(model_info_get(dir, "gone.gguf", "", out), 404, "no model");
+    eq(Json::parse(out)["error"]["message"], "no model gone.gguf", "no model message");
+    eq(model_info_get(dir, "notes.txt", "", out), 400, "not a model file");
+    eq(Json::parse(out)["error"]["message"], "not a model file: notes.txt", "not a model file message");
+    eq(model_info_post(dir, rel, "", R"({"notes": "fast at 4 steps"})", out), 200, "model info post");
+    eq(Json::parse(out)["notes"], "fast at 4 steps", "model notes");
+    std::string type;
+    eq(model_preview_get(dir, rel, out, type), 404, "no model preview yet");
+    eq(type, "application/json", "a JSON error");
+
+    // without a link and without the hash, nobody is asked
+    Fake quiet;
+    eq(model_lookup(dir, rel, "", false, quiet.io(), out), 404, "model lookup without a link or hash");
+    eq(Json::parse(out)["error"]["code"], "not_found", "not_found");
+    check(quiet.asked.empty(), "nobody asked");
+    check(!Json::parse(slurp(root / "models/diffusion_models/test-model.json"))["ps5sd"].contains("lookup"),
+          "the sidecar is not marked");
+    eq(model_lookup(dir, "gone.gguf", "", true, quiet.io(), out), 404, "model lookup: gone");
+    eq(Json::parse(out)["error"]["code"], "no_model", "no_model code");
+
+    // the catalog's link: Hugging Face's card, its README and a widget picture
+    Fake net;
+    net.text[api]    = { 200, R"({"id": "someone/test-model-gguf", "cardData": {"base_model": "someone/test-model",
+        "widget": [{"text": "a cat", "output": {"url": "images/a.png"}}]}})" };
+    net.text[readme] = { 200, "---\nlicense: other\n---\n# Test model\n\nA GGUF of a **test** model.\n" };
+    net.images[picture] = { "image/png", "\x89PNGpicture" };
+    eq(model_lookup(dir, rel, hf_link, false, net.io(), out), 200, "model lookup by the catalog's link");
+    Json v = Json::parse(out);
+    eq(v["description"], "Test model\n\nA GGUF of a test model.", "the README as the description");
+    eq(v["base"], "someone/test-model", "model base");
+    eq(v["hf"]["repo"], "someone/test-model-gguf", "model repo");
+    eq(v["notes"], "fast at 4 steps", "notes stay");
+    eq(v["preview"], true, "model preview");
+    eq(v["images"][0]["url"], picture, "model image");
+    Json sc = Json::parse(slurp(root / "models/diffusion_models/test-model.json"));
+    eq(sc["ps5sd"]["source"], hf_link, "the lookup keeps the link");
+    eq(slurp(root / "models/diffusion_models/test-model.preview.png"), "\x89PNGpicture", "model preview file");
+    eq(model_preview_get(dir, rel, out, type), 200, "model preview get");
+    eq(type, "image/png", "model preview type");
+
+    // the hash when asked for: not on Civitai
+    put(root / "models/own.safetensors", "own weights");
+    Fake h;
+    eq(model_lookup(dir, "own.safetensors", "", true, h.io(), out), 404, "model lookup by hash");
+    eq(h.count(kByHash + sha256_hex("own weights")), 1, "model: asked by hash");
+    eq(Json::parse(slurp(root / "models/own.json"))["ps5sd"]["lookup"], "not_found", "model not_found kept");
+
+    // an example image as the preview
+    Json two = Json::parse(slurp(root / "models/diffusion_models/test-model.json"));
+    two["ps5sd"]["images"].push_back({ { "url", "https://example.com/b.jpeg" }, { "nsfw_level", 4 } });
+    two["ps5sd"]["images"].push_back({ { "url", "https://example.com/gone.jpeg" } });
+    put(root / "models/diffusion_models/test-model.json", two.dump());
+    Fake img;
+    img.images["https://example.com/b.jpeg"] = { "image/jpeg", "\xFF\xD8jpeg" };
+    eq(model_preview_set(dir, rel, "", R"({"image": 1})", img.io(), out), 200, "set a preview");
+    v = Json::parse(out);
+    eq(v["preview"], true, "preview set");
+    eq(v["preview_nsfw_level"], 4, "the image's level");
+    check(!fs::exists(root / "models/diffusion_models/test-model.preview.png"), "the old preview goes");
+    eq(slurp(root / "models/diffusion_models/test-model.preview.jpeg"), "\xFF\xD8jpeg", "the new preview");
+    eq(Json::parse(slurp(root / "models/diffusion_models/test-model.json"))["ps5sd"]["preview"], "test-model.preview.jpeg",
+       "the preview's name");
+    eq(model_preview_set(dir, rel, "", R"({"image": 2})", img.io(), out), 502, "an image that cannot be fetched");
+    eq(Json::parse(out)["error"]["code"], "bad_gateway", "bad_gateway");
+    check(fs::exists(root / "models/diffusion_models/test-model.preview.jpeg"), "the preview stays");
+    img.images["https://example.com/b.jpeg"] = { "image/avif", "x" };
+    eq(model_preview_set(dir, rel, "", R"({"image": 1})", img.io(), out), 502, "not a usable image");
+    for (const char * bad : { "", "[]", "{}", R"({"image": -1})", R"({"image": 1.5})", R"({"image": "1"})", R"({"image": 3})" }) {
+        eq(model_preview_set(dir, rel, "", bad, img.io(), out), 400, std::string("set preview 400 for ") + bad);
+    }
+    Fake stopping;
+    stopping.stop = true;
+    eq(model_preview_set(dir, rel, "", R"({"image": 1})", stopping.io(), out), 503, "set preview while stopping");
+    eq(model_preview_set(dir, "gone.gguf", "", R"({"image": 0})", img.io(), out), 404, "set preview: no model");
+
+    // the same for a LoRA
+    put(root / "lp/l.safetensors", "l");
+    put(root / "lp/l.json", R"({"ps5sd": {"images": [{"url": "https://example.com/l.webp", "nsfw_level": 1}]}})");
+    put(root / "lp/l.png", "A1111's own");
+    Fake lw;
+    lw.images["https://example.com/l.webp"] = { "image/webp", "RIFFwebp" };
+    eq(lora_preview_set((root / "lp").string(), "l.safetensors", R"({"image": 0})", lw.io(), out), 200, "set a LoRA's preview");
+    eq(lora_preview_get((root / "lp").string(), "l.safetensors", out, type), 200, "the LoRA's preview");
+    eq(out, "RIFFwebp", "ours wins over A1111's <stem>.png");
+    eq(slurp(root / "lp/l.png"), "A1111's own", "A1111's file stays");
+
+    // deleting a model: our sidecar and previews go, another JSON stays
+    remove_model_extras((root / "models" / rel).string());
+    check(!fs::exists(root / "models/diffusion_models/test-model.json") &&
+              !fs::exists(root / "models/diffusion_models/test-model.preview.jpeg"),
+          "the model's extras go");
+    put(root / "models/config.safetensors", "c");
+    put(root / "models/config.json", R"({"architectures": ["x"]})");
+    put(root / "models/config.preview.webp", "w");
+    remove_model_extras((root / "models/config.safetensors").string());
+    check(fs::exists(root / "models/config.json") && !fs::exists(root / "models/config.preview.webp"),
+          "a JSON that is not ours stays");
+}
+
 }  // namespace
 
 int main() {
@@ -808,6 +992,9 @@ int main() {
     test_info_routes(root);
     test_triggers(root);
     test_lookup(root);
+    test_meta();
+    test_markdown();
+    test_model_routes(root);
     test_tokens(root);
     fs::remove_all(root);
     if (failures != 0) {

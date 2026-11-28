@@ -55,9 +55,10 @@ PS5SD's):
 | `too_many` | 400 | a write would pass a limit of the prompt collections (200 collections, 2000 entries in one; see [Prompt collections](#prompt-collections)) |
 | `unauthorized` | 401 | the API key is needed, or it is wrong |
 | `forbidden` | 403 | a request with the login cookie lacks the header `X-PS5SD-Request` |
-| `not_found` | 404 | no such route, file, job, download or preset (`loras/lookup`: Civitai does not know the file) |
+| `not_found` | 404 | no such route, file, job, download or preset (`loras/lookup`, `models/lookup`: Civitai does not know the file) |
 | `model_not_found` | 404 | no such model (`models/active`, `sd_model_checkpoint`) |
 | `no_lora` | 404 | no such LoRA file (`loras/lookup/<path>`) |
+| `no_model` | 404 | no such model file (`models/lookup/<path>`) |
 | `method_not_allowed` | 405 | the route exists, but not for this method |
 | `conflict` | 409 | the thing is there already, or is busy (a download, an upload, a file name) |
 | `switching` | 409 | a model switch is running |
@@ -295,6 +296,10 @@ apart, and still silent) or `no ELF loader`. Without it those
 | `POST /ps5sd/v1/app/loras/info/<path>` | `{"trigger": "pixel art", "triggers": [...], "trigger_mode": "all", "trigger_count": 2, "weight": 0.8, "notes": "...", "description": "..."}`: set any of these in the LoRA's info file |
 | `POST /ps5sd/v1/app/loras/lookup/<path>` | look the LoRA up on Civitai or Hugging Face and fill its info file |
 | `GET /ps5sd/v1/app/loras/preview/<path>` | the LoRA's preview image |
+| `POST /ps5sd/v1/app/loras/preview/<path>` | `{"image": 0}`: make that example picture of the info the LoRA's preview |
+| `GET`, `POST /ps5sd/v1/app/models/info/<path>` | what is known about a model file, and its notes: see [Model info](#model-info) |
+| `POST /ps5sd/v1/app/models/lookup/<path>` | look the model file up on Civitai or Hugging Face |
+| `GET`, `POST /ps5sd/v1/app/models/preview/<path>` | the model file's preview image; `{"image": 0}` makes an example picture the preview |
 
 `GET /ps5sd/v1/app/models` returns:
 
@@ -337,6 +342,10 @@ apart, and still silent) or `no ELF loader`. Without it those
   LoRA works on a model of the same family.
 - `model_file` is the file name of the entry's main model file: its diffusion model, else its checkpoint.
   A saved preset has its base's. The web UI shows the presets of one model file together.
+- `model_path` is the same file's path in `/data/PS5SD/models` (`diffusion_models/flux-2-klein-4b-Q4_K_M.gguf`),
+  the `<path>` of the [model info](#model-info) routes; `""` when the file is elsewhere. When the file has an
+  info file or a preview, the entry also has `info`, `preview`, `preview_nsfw_level` and `lookup`, as a LoRA has
+  them.
 - `defaults` are the settings that suit the model. The web UI applies them when you press **Use**. With
   the entry loaded, `steps`, `cfg`, `sampler`, `scheduler`, `width` and `height` are also **the server's
   defaults**: a request that names none of them gets these values, and a request that names one overrides
@@ -367,7 +376,8 @@ apart, and still silent) or `no ELF loader`. Without it those
 - **A checkpoint:** the file is deleted. A checkpoint that a preset names cannot be deleted; delete the
   preset instead.
 
-The saved presets of the entry (`base` is its id) are deleted with it. The answer is the library, plus
+The saved presets of the entry (`base` is its id) are deleted with it, and so are the info file (when the
+title wrote it: it has the key `ps5sd`) and the preview of each model file that is deleted. The answer is the library, plus
 `"deleted"` (the deleted files) and `"kept"` (the files that stayed). `409` means the entry or a preset of
 it is in use, or a switch is running; `404` that there is no such entry.
 
@@ -397,7 +407,11 @@ absolute path or a name that is not a model file is a `400` (`invalid_request`).
  "sha256": "BBF3D8DEFBFB3FB71331545225C0CF50C74A748D2525F7C19EBB8F74445DE274",
  "civitai": {"model_id": 120096, "version_id": 135931, "model": "Pixel Art XL", "version": "v1.1",
              "base_model": "SDXL 1.0", "url": "https://civitai.com/models/120096?modelVersionId=135931"},
- "images": [{"url": "https://image.civitai.com/.../width=450/1918193.jpeg", "nsfw_level": 1, "width": 1024, "height": 1024}],
+ "images": [{"url": "https://image.civitai.com/.../width=450/1918193.jpeg", "full": "https://image.civitai.com/.../original=true/1918193.jpeg",
+             "nsfw_level": 1, "width": 1024, "height": 1024,
+             "meta": {"prompt": "pixel art, a castle", "negative": "blurry", "steps": 30, "cfg": 7, "sampler": "DPM++ 2M Karras",
+                      "scheduler": "Karras", "seed": 42, "width": 1024, "height": 1024, "clip_skip": 2,
+                      "loras": [{"name": "Pixel Art XL", "weight": 1.2}]}}],
  "preview": true, "preview_nsfw_level": 1, "looked_up": "2026-11-21T22:00:00Z", "lookup": "found"}
 ```
 
@@ -406,6 +420,11 @@ absolute path or a name that is not a model file is a `400` (`invalid_request`).
   Civitai's `base_model`). A LoRA without an info file answers `{"path": ...}` (and `"preview": true` when an A1111
   preview is there). `404` (`not_found`) when the LoRA is not there.
 - `hf` is `{"repo", "url"}` for a LoRA found on Hugging Face. Its `images` have no `nsfw_level`.
+- An image from Civitai has `full`, the whole picture (`url` is 450 pixels wide), and `meta` when Civitai knows
+  what it was made with (since 1.8.6): `prompt` (at most 6000 bytes), `negative` (at most 3000), `steps`, `cfg`,
+  `sampler` and `scheduler` (AUTOMATIC1111's names, as Civitai has them: `DPM++ 2M Karras`, `Karras`), `seed`,
+  `width` and `height` (from `Size`), `clip_skip`, and `loras` (at most 10, by their name on Civitai). Only
+  what is there and makes sense; a lookup from before 1.8.6 kept none.
 - `lookup` is `found` or `not_found`, after a lookup.
 - `POST` merges the fields of its body into the info file and creates it. `trigger`, `notes` and `description` are
   strings of at most 20000 bytes (`trigger` becomes the list, see below); `weight` is a number from -100 to 100, or `null` or `0` to clear it. The rest
@@ -414,6 +433,11 @@ absolute path or a name that is not a model file is a `400` (`invalid_request`).
 - `GET /ps5sd/v1/app/loras/preview/<path>` sends the image with its `Content-Type` (`image/png`, `image/jpeg` or
   `image/webp`), the `.preview.` file first. `404` when there is none, `413` for one over 16 MiB. It takes the API key
   as a cookie like the other routes, so an `<img>` works.
+- `POST /ps5sd/v1/app/loras/preview/<path>` with `{"image": n}` makes picture `n` of `images` (from 0) the preview
+  (since 1.8.6): the console downloads it (at most 4 MB, PNG, JPEG or WebP) as `<name>.preview.<ext>`, and an older
+  `<name>.preview.*` goes. An A1111 `<name>.png` stays, but no longer counts. `preview_nsfw_level` becomes the
+  picture's level. The answer is the same as `GET` info. `400` when the body is not `{"image": n}` or there is no
+  picture `n`, `502` (`bad_gateway`) when the picture cannot be fetched or is not one of those formats.
 
 `POST /ps5sd/v1/app/loras/lookup/<path>` (no body) looks the LoRA up and fills the info file. It asks, in this order,
 and stops at the first that knows it:
@@ -443,6 +467,27 @@ when the LoRA is not there, `502` when Civitai or Hugging Face cannot be reached
 Civitai also `401` and `403`, where a token may help) or sends something that is not JSON, and `503` when the app is
 ending. A lookup can take a minute for a large file. A download into `loras` writes `source` (and the Civitai
 version) into the info file and runs the lookup by itself when it is done; a failure there is only logged.
+
+### Model info
+
+A model file has the same as a LoRA (since 1.8.6): an info file `<name>.json` next to it in `/data/PS5SD/models`, a
+preview `<name>.preview.<ext>`, and the same routes under `models/`:
+
+- `GET`, `POST /ps5sd/v1/app/models/info/<path>`: as [LoRA info](#lora-info). `<path>` is the entry's `model_path`
+  from `GET /ps5sd/v1/app/models`. A model has no use for `trigger`, `triggers` and `weight`; they are there only
+  when Civitai lists words. A file that the starter catalog downloads shows the catalog's link as `source` until its
+  info file names one.
+- `GET`, `POST /ps5sd/v1/app/models/preview/<path>`: the preview, and an example picture as the preview.
+- `POST /ps5sd/v1/app/models/lookup/<path>`: the lookup in the same order as a LoRA's. Hugging Face is asked by the
+  info file's `source`, else by the catalog's link, so a model from the catalog needs no hash. From Hugging Face
+  the title also reads the model card (`README.md`) as the description: the YAML header, code, tables and
+  pictures go, at most 2000 characters. Without a Civitai version or a Hugging Face link the console hashes the
+  whole file first, which takes a while for a model of many GB; the answer waits for it. `404` with code
+  `no_model` when the file is not there.
+
+A download into the models folder from a link (not the catalog) writes `source` into the info file and runs the
+lookup by itself when the link names a Civitai version or a Hugging Face repository; that lookup never hashes the
+file. Deleting the model (`DELETE /ps5sd/v1/app/models/<id>`) deletes its info file and preview too.
 
 #### Trigger words
 

@@ -99,7 +99,7 @@
   function drawModels() {
     var d = st.mdl;
     var q = trim($('mfind').value).toLowerCase();
-    var sig = q + '|' + String(st.app) + '|' + JSON.stringify(d) + '|' + JSON.stringify(st.defp) + '|' + (st.sw ? st.sw.id : '') + '|' +
+    var sig = q + '|' + String(st.app) + '|' + JSON.stringify(d) + '|' + JSON.stringify(st.defp) + '|' + JSON.stringify(modelStamp) + '|' + Object.keys(loraBusy).join(',') + '|' + (st.sw ? st.sw.id : '') + '|' +
       (st.delErr ? st.delErr.id + st.delErr.msg : '') + '|' + (st.video ? 'v' : '');
     if (sig === mlistSig) return;
     mlistSig = sig;
@@ -300,6 +300,7 @@
     var single = g.items.length === 1;
     var miss = m.missing && m.missing.length ? m.missing : null;
     var row = el('div', 'mrow mwrap mgrp' + (on ? ' on' : '') + (miss && !on ? ' dim' : ''));
+    if (m.preview && modelTools(m)) row.appendChild(modelThumb(g.def && g.def.model_path === m.model_path ? g.def : m, g.title));
     var main = el('div', 'mmain');
     var nm = el('div', 'mname', g.title);
     if (on) nm.appendChild(el('span', 'badge ok', single ? 'In use' : 'In use: ' + shortName(on, g.title)));
@@ -351,8 +352,8 @@
     // (a ControlNet one) stays, and so do the files it uses
     var others = 0;
     for (i = 0; i < g.items.length; i++) if (g.items[i] !== m && g.items[i].kind === 'preset' && !g.items[i].base) others++;
-    acts.appendChild(single ? itemMenu(m, g, d) : moreMenu([{ label: others ? 'Delete Standard' : 'Delete the model', danger: true,
-      disabled: !!deleteBlock(m, d) || !!st.sw, fn: function () { askDelete(m); } }],
+    acts.appendChild(single ? itemMenu(m, g, d) : moreMenu(infoItems(g.def, g).concat([{ label: others ? 'Delete Standard' : 'Delete the model', danger: true,
+      disabled: !!deleteBlock(m, d) || !!st.sw, fn: function () { askDelete(m); } }]),
       deleteBlock(m, d) || (others ? 'Its saved presets go with it; ' + (others === 1 ? 'the other preset stays' : 'the ' + others + ' other presets stay') +
         ', and so do the files they use.' : '')));
     row.appendChild(acts);
@@ -364,6 +365,29 @@
       item.appendChild(box);
     }
     return item;
+  }
+
+  // Info and Look up online of the model file of an entry (18d-lora-info.js), when the console has them.
+  function infoItems(v, g) {
+    if (!modelTools(v)) return [];
+    var title = g ? g.title : titleOf(v);
+    return [{ label: 'Info', fn: function () { openModelInfo(v, title); } },
+      { label: 'Look up online', disabled: !!loraBusy['model:' + v.model_path], fn: function () { lookupModelOne(v, title); } }];
+  }
+
+  // The model's preview, as the LoRA list shows one; a press opens Info.
+  function modelThumb(v, title) {
+    var pic = el('div', 'lthumb');
+    var im = document.createElement('img');
+    im.alt = '';
+    im.src = modelPreviewUrl(v);
+    im.setAttribute('loading', 'lazy');
+    pic.appendChild(im);
+    blurPicture(pic, v.preview_nsfw_level);
+    pic.title = 'Info';
+    var open = pic.onclick;
+    pic.onclick = function (e) { if (open && open(e) === false) return false; openModelInfo(v, title); return false; };
+    return pic;
   }
 
   // The star of a preset of a model with several: ★ on the default, ☆ on the others makes it the default.
@@ -417,7 +441,8 @@
   // where 'main': a model's main preset under its header, whose ⋯ has the model's Delete: no Delete here.
   // null when nothing is left (the main item is the bare file).
   function itemMenu(v, g, d, where) {
-    var items = [], why = '';
+    // a preset under a model with several: Info is the model's, in the model's own ⋯
+    var items = where === 'main' || where === '' ? [] : infoItems(v, g), why = '';
     if (v.kind === 'preset') items.push({ label: 'Edit text', fn: function () { editPreset(v); } });
     if (v.kind === 'preset') items.push({ label: 'Export .txt', fn: function () { exportPreset(v); } });
     if (canMake(v)) items.push({ label: 'Make a preset', fn: function () { makePreset(v); } });

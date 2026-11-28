@@ -1035,7 +1035,7 @@
         ],
         "operationId": "deleteModel",
         "summary": "Delete a library entry",
-        "description": "A saved preset: only its own file. A preset that is a model: its file together with the model files it names; a file stays when another preset or the loaded model uses it. A checkpoint: the file; a checkpoint that a preset names cannot be deleted. The saved presets of the entry go with it.",
+        "description": "A saved preset: only its own file. A preset that is a model: its file together with the model files it names; a file stays when another preset or the loaded model uses it. A checkpoint: the file; a checkpoint that a preset names cannot be deleted. The saved presets of the entry go with it. The info file (when it is the title's) and the preview of each deleted model file go with it.",
         "parameters": [
           {
             "name": "id",
@@ -1111,6 +1111,518 @@
           },
           "409": {
             "description": "The entry or a preset of it is in use (`in_use`), or a switch is running (`switching`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ps5sd/v1/app/models/info/{path}": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "operationId": "getModelInfo",
+        "summary": "What is known about a model file",
+        "description": "The same as `GET /ps5sd/v1/app/loras/info/<path>` for a model's main file (since 1.8.6): its description, base model, source, what Civitai or Hugging Face said, the example images and notes. A file of the starter catalog shows the catalog's link as `source` until its info file names one. A model has no use for `trigger`, `triggers` and `weight`; they are there when Civitai lists words.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The `model_path` of the entry as `GET /ps5sd/v1/app/models` gives it: the main model file's path in the models folder, each part URL-encoded (`diffusion_models%2Fx.gguf` or `diffusion_models/x.gguf`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is known about the LoRA.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoraInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is not a model file's: `..`, absolute, or not a model file name (code `invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such model file (code `not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "operationId": "setModelInfo",
+        "summary": "Set a model file's notes or description",
+        "description": "The same as `POST /ps5sd/v1/app/loras/info/<path>` for a model's main file (since 1.8.6). The answer is the same as `GET`.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The `model_path` of the entry as `GET /ps5sd/v1/app/models` gives it: the main model file's path in the models folder, each part URL-encoded (`diffusion_models%2Fx.gguf` or `diffusion_models/x.gguf`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "trigger": {
+                    "type": "string",
+                    "maxLength": 20000,
+                    "description": "The activation text. It becomes the list of trigger words: split at commas, all on. When `triggers` is also sent, `triggers` wins.",
+                    "example": "pixel art, pixelated"
+                  },
+                  "triggers": {
+                    "type": "array",
+                    "description": "Replaces the list of trigger words (since 1.8.2): strings (on) or `{\"text\", \"on\"}`. An item is 1 to 200 bytes with no line break; at most 100 items; the same text twice (any case) is kept once. `activation text` becomes the texts of all items joined with `, `. `[]` clears the list.",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "on": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "text"
+                          ]
+                        }
+                      ]
+                    },
+                    "example": [
+                      "pixel art",
+                      {
+                        "text": "pixelated",
+                        "on": false
+                      }
+                    ]
+                  },
+                  "trigger_mode": {
+                    "type": "string",
+                    "enum": [
+                      "all",
+                      "one",
+                      "some"
+                    ],
+                    "description": "What `__lora__` puts in for each image: `all` (the items that are on), `one` (one at random) or `some` (`trigger_count` of them at random, in list order). Default `all`."
+                  },
+                  "trigger_count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "How many items `some` picks. Default 2."
+                  },
+                  "weight": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": -100,
+                    "maximum": 100,
+                    "description": "The preferred weight. `null` or `0` clears it.",
+                    "example": 0.8
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 20000
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 20000
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What is known about the LoRA.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoraInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not an object, a value has the wrong type or is too long, or the path is not a model file's (code `invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such model file (code `not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ps5sd/v1/app/models/preview/{path}": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "operationId": "getModelPreview",
+        "summary": "A model file's preview image",
+        "description": "The image next to the model file: `<name>.preview.png`, `.jpeg`, `.jpg` or `.webp`, else `<name>.png`, `.jpg`, `.jpeg` or `.webp` (since 1.8.6).",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The `model_path` of the entry as `GET /ps5sd/v1/app/models` gives it: the main model file's path in the models folder, each part URL-encoded (`diffusion_models%2Fx.gguf` or `diffusion_models/x.gguf`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is not a model file's (code `invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such model file, or it has no preview (code `not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The preview is over 16 MiB (code `payload_too_large`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "operationId": "setModelPreview",
+        "summary": "Make an example image a model file's preview",
+        "description": "The same as `POST /ps5sd/v1/app/loras/preview/<path>` for a model's main file (since 1.8.6).",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The `model_path` of the entry as `GET /ps5sd/v1/app/models` gives it: the main model file's path in the models folder, each part URL-encoded (`diffusion_models%2Fx.gguf` or `diffusion_models/x.gguf`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "image"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The number of the picture in `images`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The info, with `preview` true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoraInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is not a model file's, or the body is not `{\"image\": n}` with a picture `n` in `images` (code `invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such model file (code `not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The picture cannot be fetched, or it is not a PNG, JPEG or WebP of at most 4 MB (code `bad_gateway`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The app is ending (code `stopping`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ps5sd/v1/app/models/lookup/{path}": {
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "operationId": "lookUpModel",
+        "summary": "Look a model file up on Civitai or Hugging Face",
+        "description": "The same lookup as `POST /ps5sd/v1/app/loras/lookup/<path>` for a model's main file (since 1.8.6), in the same order: Civitai's model version, Hugging Face (the info file's `source`, else the starter catalog's link for a catalog file), Civitai by the file's SHA-256. From Hugging Face it also reads the model card (`README.md`) as the description. Hashing a model of many GB takes a while; the answer waits for it. A download into the models folder from a Civitai or Hugging Face link runs the lookup by itself, without the hash.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The `model_path` of the entry as `GET /ps5sd/v1/app/models` gives it: the main model file's path in the models folder, each part URL-encoded (`diffusion_models%2Fx.gguf` or `diffusion_models/x.gguf`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The info as `GET` gives it, with `lookup` `found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoraInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is not a model file's (code `invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: Civitai does not know the file (the info file keeps `lookup` `not_found`); `no_model`: the file is not there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Civitai or Hugging Face cannot be reached, answered an error (429, 5xx; for Civitai also 401 and 403, where a token may help) or did not send JSON (code `bad_gateway`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The app is ending (code `stopping`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1698,6 +2210,117 @@
           },
           "413": {
             "description": "The preview is over 16 MiB (code `payload_too_large`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "operationId": "setLoraPreview",
+        "summary": "Make an example image a LoRA's preview",
+        "description": "Downloads one of the info's `images` (by its number, from 0) and keeps it as `<name>.preview.<png|jpeg|webp>` (since 1.8.6). Our older `<name>.preview.*` goes; AUTOMATIC1111's `<name>.png` stays but no longer counts. The info file keeps the image's Civitai level as `preview_nsfw_level`. The answer is the same as `GET .../info/<path>`.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The `path` of the LoRA as `GET /ps5sd/v1/app/loras` gives it, each part URL-encoded (a subfolder is `style%2Fa.safetensors` or `style/a.safetensors`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "image"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The number of the picture in `images`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The info, with `preview` true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoraInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is not a LoRA file's, or the body is not `{\"image\": n}` with a picture `n` in `images` (code `invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such LoRA (code `not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The picture cannot be fetched, or it is not a PNG, JPEG or WebP of at most 4 MB (code `bad_gateway`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The app is ending (code `stopping`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7086,6 +7709,31 @@
               "type": "string"
             },
             "description": "The settings that suit the model, all as strings."
+          },
+          "model_path": {
+            "type": "string",
+            "description": "The main model file's path in the models folder (since 1.8.6), the `<path>` of `models/info`, `models/preview` and `models/lookup`; `\"\"` when the file is elsewhere.",
+            "example": "diffusion_models/flux-2-klein-4b-Q4_K_M.gguf"
+          },
+          "preview": {
+            "type": "boolean",
+            "description": "Set (true) when the main model file has a preview image."
+          },
+          "preview_nsfw_level": {
+            "type": "integer",
+            "description": "The Civitai level of that preview, when known."
+          },
+          "info": {
+            "type": "boolean",
+            "description": "Set (true) when the main model file has an info file."
+          },
+          "lookup": {
+            "type": "string",
+            "enum": [
+              "found",
+              "not_found"
+            ],
+            "description": "The result of the file's last lookup, when there was one."
           }
         },
         "additionalProperties": true
@@ -7981,7 +8629,7 @@
       },
       "LoraInfo": {
         "type": "object",
-        "description": "What is known about a LoRA, from its info file (`<name>.json`, AUTOMATIC1111's keys and a `ps5sd` part) and its preview. A field that is not known is left out.",
+        "description": "What is known about a LoRA or a model file, from its info file (`<name>.json`, AUTOMATIC1111's keys and a `ps5sd` part) and its preview. A field that is not known is left out.",
         "required": [
           "path"
         ],
@@ -8050,7 +8698,7 @@
           },
           "source": {
             "type": "string",
-            "description": "The link the file was downloaded from.",
+            "description": "The link the file was downloaded from. For a model file of the starter catalog without an info file of its own, the catalog's link.",
             "example": "https://civitai.com/api/download/models/135931"
           },
           "sha256": {
@@ -8105,12 +8753,13 @@
           },
           "images": {
             "type": "array",
-            "description": "Up to 6 pictures made with the LoRA, as the lookup found them.",
+            "description": "Up to 6 pictures made with the file, as the lookup found them.",
             "items": {
               "type": "object",
               "properties": {
                 "url": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The picture; Civitai's at 450 pixels wide."
                 },
                 "nsfw_level": {
                   "type": "integer",
@@ -8121,6 +8770,13 @@
                 },
                 "height": {
                   "type": "integer"
+                },
+                "full": {
+                  "type": "string",
+                  "description": "Civitai's whole picture, for a download (since 1.8.6)."
+                },
+                "meta": {
+                  "$ref": "#/components/schemas/ImageMeta"
                 }
               },
               "additionalProperties": true
@@ -8128,11 +8784,11 @@
           },
           "preview": {
             "type": "boolean",
-            "description": "`true` when a preview image exists (`GET /ps5sd/v1/app/loras/preview/<path>`)."
+            "description": "`true` when a preview image exists (`GET /ps5sd/v1/app/loras/preview/<path>`, or `models/preview/<path>` for a model)."
           },
           "preview_nsfw_level": {
             "type": "integer",
-            "description": "The level of the preview the lookup downloaded."
+            "description": "The Civitai level of the preview, when the lookup or `POST .../preview/<path>` took it from an example image that has one."
           },
           "looked_up": {
             "type": "string",
@@ -8414,6 +9070,74 @@
           "loads": {
             "type": "boolean",
             "description": "False: this build cannot run the file."
+          }
+        }
+      },
+      "ImageMeta": {
+        "type": "object",
+        "description": "What an example image was made with, from Civitai's `meta` of the image (since 1.8.6). Only what is there and makes sense. `sampler` and `scheduler` are AUTOMATIC1111's names as Civitai has them; the web UI maps them to stable-diffusion.cpp's.",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 6000
+          },
+          "negative": {
+            "type": "string",
+            "maxLength": 3000
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "cfg": {
+            "type": "number",
+            "example": 6.5
+          },
+          "sampler": {
+            "type": "string",
+            "example": "DPM++ 2M Karras"
+          },
+          "scheduler": {
+            "type": "string",
+            "description": "AUTOMATIC1111's `Schedule type`.",
+            "example": "Karras"
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "description": "From `Size`."
+          },
+          "height": {
+            "type": "integer",
+            "description": "From `Size`."
+          },
+          "clip_skip": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "loras": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "The LoRAs Civitai lists among the image's resources, by their name on Civitai.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
           }
         }
       }

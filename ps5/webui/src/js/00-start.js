@@ -37,7 +37,7 @@
     mid: '',             // id of the loaded library entry ('' = unknown)
     mkey: null,          // whose settings the form holds (the id, else the name)
     announce: '',        // name of the model just switched to (for the toast)
-    pendingInfo: null,   // Use all in the viewer waits for this switch: {id, name, j}
+    pendingInfo: null,   // Use all in the viewer (or an example picture's settings) waits for this switch: {id, name, j} or {id, name, example}
     app: null,           // the app's model routes exist (null = not asked yet)
     mdl: null,           // last answer of GET /ps5sd/v1/app/models
     defp: null,          // each model's default preset: {model_file: id} (settings), null without

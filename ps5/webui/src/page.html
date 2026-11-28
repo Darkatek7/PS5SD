@@ -880,14 +880,22 @@
     <div class="dlg-title" id="li-title"></div>
     <p class="mmeta" id="li-file"></p>
     <div class="liimgs" id="li-imgs"></div>
+    <div class="lipick" id="li-pick" style="display:none">
+      <p class="mmeta" id="li-pick-text"></p>
+      <div class="lipick-btns" id="li-pick-btns">
+        <button type="button" id="li-use">Use its settings</button>
+        <button type="button" id="li-setprev">Make it the preview</button>
+        <button type="button" id="li-dl">Save the picture</button>
+      </div>
+    </div>
     <div id="li-facts"></div>
-    <div class="ld-field">
+    <div class="ld-field" id="li-trig-box">
       <label for="li-trigger" class="lbl">Trigger words</label>
       <div class="tchips" id="li-chips" aria-live="polite"></div>
       <input type="text" id="li-trigger" maxlength="200" autocomplete="off" placeholder="Add a word, then Enter">
       <div id="li-mode"></div>
     </div>
-    <label class="ld-field" for="li-weight">Preferred strength <input type="number" id="li-weight" min="-100" max="100" step="0.05" placeholder="None: starts at 1"></label>
+    <label class="ld-field" for="li-weight" id="li-weight-box">Preferred strength <input type="number" id="li-weight" min="-100" max="100" step="0.05" placeholder="None: starts at 1"></label>
     <label class="ld-field" for="li-notes">Notes <textarea id="li-notes" rows="3" maxlength="4000" placeholder="Your own notes"></textarea></label>
     <div id="li-desc-box" style="display:none">
       <div class="lbl">Description</div>
@@ -998,6 +1006,7 @@
 @@include js/18b-tokens.js
 @@include js/18c-civitai-search.js
 @@include js/18d-lora-info.js
+@@include js/18e-example-settings.js
 @@include js/19-image-to-image-and-inpainting.js
 @@include js/20-upscalers.js
 @@include js/21-video-models.js

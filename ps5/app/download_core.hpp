@@ -126,6 +126,9 @@ const CatalogEntry *              find_catalog(const std::string & id);
 
 // True when the file is in the models directory at its size (or alt_bytes).
 bool catalog_file_present(const CatalogFile & f, const std::string & models_dir);
+// The link the catalog downloads a file in the models directory from (dest as in CatalogFile), "" when no
+// entry has that file or the file there is not the catalog's (another size).
+std::string catalog_source(const std::string & dest, const std::string & models_dir);
 
 // Gives each catalog preset in presets_dir that is still byte for byte one an older PS5SD wrote
 // (catalog_data::old_presets) the entry's current text. Returns the ids it updated.

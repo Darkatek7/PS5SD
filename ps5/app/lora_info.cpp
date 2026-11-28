@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <ctime>
 #include <exception>
 #include <mutex>
@@ -277,6 +278,15 @@ std::string preview_extension(const std::string & content_type) {
 
 void remove_lora_extras(const std::string & file) {
     ::unlink(sidecar_path(file).c_str());
+    for (const char * ext : kPreviewExts) {
+        ::unlink(preview_path(file, ext).c_str());
+    }
+}
+
+void remove_model_extras(const std::string & file) {
+    if (read_sidecar(file).contains("ps5sd")) {
+        ::unlink(sidecar_path(file).c_str());
+    }
     for (const char * ext : kPreviewExts) {
         ::unlink(preview_path(file, ext).c_str());
     }
@@ -765,6 +775,105 @@ std::string html_to_text(const std::string & html, size_t max_chars) {
     return out;
 }
 
+namespace {
+
+// Inline Markdown as HTML text: an image goes, a link keeps its text, ** __ ` go. The rest (HTML tags,
+// entities) is html_to_text's.
+std::string markdown_inline(const std::string & line) {
+    std::string out;
+    size_t      i = 0;
+    while (i < line.size()) {
+        const bool image = line[i] == '!' && i + 1 < line.size() && line[i + 1] == '[';
+        if (line[i] == '[' || image) {
+            const size_t open  = image ? i + 1 : i;
+            const size_t close = line.find(']', open);
+            const size_t end   = close == std::string::npos || line.compare(close, 2, "](") != 0
+                                     ? std::string::npos
+                                     : line.find(')', close + 2);
+            if (end != std::string::npos) {
+                if (!image) {
+                    out += markdown_inline(line.substr(open + 1, close - open - 1));
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        if ((line.compare(i, 2, "**") == 0 || line.compare(i, 2, "__") == 0)) {
+            i += 2;
+            continue;
+        }
+        if (line[i] == '`') {
+            i++;
+            continue;
+        }
+        out += line[i++];
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string markdown_to_text(const std::string & markdown, size_t max_chars) {
+    std::vector<std::string> lines;
+    for (size_t at = 0; at <= markdown.size();) {
+        const size_t next = markdown.find('\n', at);
+        std::string  line = markdown.substr(at, next == std::string::npos ? std::string::npos : next - at);
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        lines.push_back(line);
+        if (next == std::string::npos) {
+            break;
+        }
+        at = next + 1;
+    }
+    size_t first = 0;
+    if (!lines.empty() && trim_of(lines[0]) == "---") {  // the YAML header
+        for (size_t i = 1; i < lines.size(); i++) {
+            if (trim_of(lines[i]) == "---") {
+                first = i + 1;
+                break;
+            }
+        }
+    }
+    std::string html;
+    bool        code = false;
+    for (size_t i = first; i < lines.size(); i++) {
+        const std::string t = trim_of(lines[i]);
+        if (t.rfind("```", 0) == 0 || t.rfind("~~~", 0) == 0) {
+            code = !code;
+            continue;
+        }
+        if (code || t.rfind("|", 0) == 0) {
+            continue;  // code and tables say little as plain text
+        }
+        if (t.empty()) {
+            html += "<p>";
+        } else if (t[0] == '#') {
+            size_t h = 0;
+            while (h < t.size() && t[h] == '#') {
+                h++;
+            }
+            html += "<p>" + markdown_inline(trim_of(t.substr(h))) + "<p>";
+        } else if ((t[0] == '-' || t[0] == '*' || t[0] == '+') && t.size() > 1 && t[1] == ' ') {
+            html += "<li>" + markdown_inline(trim_of(t.substr(2))) + "</li>";
+        } else if (t == "---" || t == "***" || t == "___") {
+            html += "<p>";
+        } else {
+            size_t d = 0;
+            while (d < t.size() && std::isdigit(static_cast<unsigned char>(t[d]))) {
+                d++;
+            }
+            if (d > 0 && d + 1 < t.size() && (t[d] == '.' || t[d] == ')') && t[d + 1] == ' ') {
+                html += "<li>" + markdown_inline(trim_of(t.substr(d + 2))) + "</li>";
+            } else {
+                html += markdown_inline(t[0] == '>' ? trim_of(t.substr(1)) : t) + "\n";
+            }
+        }
+    }
+    return html_to_text(html, max_chars);
+}
+
 std::string civitai_thumb_url(const std::string & url) {
     std::string out = url;
     const std::string from = "/original=true/";
@@ -803,6 +912,126 @@ std::string iso_utc(int64_t unix_time) {
 
 namespace {
 
+// A whole number from a number or a string of digits (a sign allowed), within [lo, hi].
+bool whole_in(const Json & j, const char * key, int64_t lo, int64_t hi, int64_t & v) {
+    const auto it = j.find(key);
+    if (it == j.end()) {
+        return false;
+    }
+    if (it->is_number_integer()) {
+        v = it->get<int64_t>();
+    } else if (it->is_number_float()) {
+        const double d = it->get<double>();
+        if (!std::isfinite(d) || d != std::floor(d) || d < -9.2e18 || d > 9.2e18) {
+            return false;
+        }
+        v = static_cast<int64_t>(d);
+    } else if (it->is_string()) {
+        const std::string t = trim_of(it->get<std::string>());
+        if (t.empty()) {
+            return false;
+        }
+        const size_t i = t[0] == '-' ? 1 : 0;
+        if (i == t.size() || t.size() > 19 ||
+            !std::all_of(t.begin() + static_cast<long>(i), t.end(), [](unsigned char c) { return std::isdigit(c); })) {
+            return false;
+        }
+        v = std::strtoll(t.c_str(), nullptr, 10);
+    } else {
+        return false;
+    }
+    return v >= lo && v <= hi;
+}
+
+// One line of text, trimmed and cut (line breaks of a prompt stay).
+std::string meta_text(const Json & j, const char * key, size_t max, bool one_line) {
+    std::string t = str_of(j, key);
+    if (one_line) {
+        for (char & c : t) {
+            if (c == '\r' || c == '\n' || c == '\t') {
+                c = ' ';
+            }
+        }
+    }
+    return trigger_cut(trim_of(t), max);
+}
+
+}  // namespace
+
+Json civitai_image_meta(const Json & meta) {
+    if (!meta.is_object()) {
+        return nullptr;
+    }
+    Json o = Json::object();
+    const std::string prompt = meta_text(meta, "prompt", 6000, false);
+    if (!prompt.empty()) {
+        o["prompt"] = prompt;
+    }
+    const std::string negative = meta_text(meta, "negativePrompt", 3000, false);
+    if (!negative.empty()) {
+        o["negative"] = negative;
+    }
+    int64_t v = 0;
+    if (whole_in(meta, "steps", 1, 1000, v)) {
+        o["steps"] = v;
+    }
+    const double cfg = num_of(meta, "cfgScale");
+    if (cfg > 0 && cfg <= 100) {
+        o["cfg"] = cfg;
+    }
+    const std::string sampler = meta_text(meta, "sampler", 64, true);
+    if (!sampler.empty()) {
+        o["sampler"] = sampler;
+    }
+    const std::string scheduler = meta_text(meta, "Schedule type", 64, true);
+    if (!scheduler.empty()) {
+        o["scheduler"] = scheduler;
+    }
+    if (whole_in(meta, "seed", 0, INT64_MAX, v)) {
+        o["seed"] = v;
+    }
+    // "Size": "832x1216"
+    const std::string size = str_of(meta, "Size");
+    const size_t      x    = size.find('x');
+    if (x != std::string::npos) {
+        const Json wh = { { "w", size.substr(0, x) }, { "h", size.substr(x + 1) } };
+        int64_t    w = 0, h = 0;
+        if (whole_in(wh, "w", 64, 8192, w) && whole_in(wh, "h", 64, 8192, h)) {
+            o["width"]  = w;
+            o["height"] = h;
+        }
+    }
+    if (whole_in(meta, "Clip skip", 1, 12, v) || whole_in(meta, "clipSkip", 1, 12, v)) {
+        o["clip_skip"] = v;
+    }
+    const auto res = meta.find("resources");
+    if (res != meta.end() && res->is_array()) {
+        Json loras = Json::array();
+        for (const Json & r : *res) {
+            if (loras.size() >= 10) {
+                break;
+            }
+            const std::string type = r.is_object() ? lower_of(str_of(r, "type")) : std::string();
+            const std::string name = r.is_object() ? meta_text(r, "name", 200, true) : std::string();
+            if ((type != "lora" && type != "locon" && type != "lycoris") || name.empty()) {
+                continue;
+            }
+            Json l = { { "name", name } };
+            const double w = num_of(r, "weight");
+            if (w != 0 && w >= -10 && w <= 10) {
+                l["weight"] = w;
+            }
+            loras.push_back(l);
+        }
+        if (!loras.empty()) {
+            o["loras"] = loras;
+        }
+    }
+    return o.empty() ? Json(nullptr) : o;
+}
+
+namespace {
+
 // Civitai's level of an image: nsfwLevel (1 none, 2 soft, 4 mature, 8 X, 16 XXX), else the older
 // "nsfw" word. 4 when it says nothing (treated as mature, so it is not picked as a preview).
 int civitai_level(const Json & im) {
@@ -835,12 +1064,21 @@ Json civitai_images(const Json & version) {
         if (!type.empty() && type != "image") {
             continue;
         }
-        Json o = { { "url", civitai_thumb_url(str_of(im, "url")) }, { "nsfw_level", civitai_level(im) } };
+        const std::string url   = str_of(im, "url");
+        const std::string thumb = civitai_thumb_url(url);
+        Json              o     = { { "url", thumb }, { "nsfw_level", civitai_level(im) } };
+        if (thumb != url) {
+            o["full"] = url;  // the whole picture, for a download
+        }
         for (const char * key : { "width", "height" }) {
             const auto d = im.find(key);
             if (d != im.end() && d->is_number_integer()) {
                 o[key] = *d;
             }
+        }
+        const Json meta = civitai_image_meta(im.value("meta", Json()));
+        if (!meta.is_null()) {
+            o["meta"] = meta;
         }
         out.push_back(o);
     }
@@ -941,7 +1179,8 @@ void civitai_to_sidecar(const Json & version, const Json & model, Json & sidecar
     ps["looked_up"] = looked_up;
 }
 
-void hf_to_sidecar(const Json & model, const std::string & repo, Json & sidecar, const std::string & looked_up) {
+void hf_to_sidecar(const Json & model, const std::string & repo, Json & sidecar, const std::string & looked_up,
+                   const std::string & readme) {
     Json &       ps   = ps5sd_of(sidecar);
     const Json & card = model.is_object() && model.contains("cardData") && model["cardData"].is_object()
                             ? model["cardData"]
@@ -968,6 +1207,7 @@ void hf_to_sidecar(const Json & model, const std::string & repo, Json & sidecar,
         }
     }
     fill_version(sidecar, base);
+    fill_text(sidecar, "description", markdown_to_text(readme));
 
     Json images = Json::array();
     const auto widget = card.find("widget");
@@ -1198,23 +1438,43 @@ bool sha256_file(const std::string & path, std::string & hex, std::string & erro
 
 namespace {
 
-// 400 for a path that is not a LoRA file's; 404 "not_found" (code_missing) when the file is not there.
-// True when the file is there.
-bool lora_file(const std::string & dir, const std::string & rel, const char * missing_code, std::string & file,
-               std::string & out, int & status) {
+// What a route is about: a LoRA in the LoRA folder or a model file in the models folder.
+struct Target {
+    bool        model = false;
+    std::string known_source;  // a model's link from the catalog when its sidecar has none
+
+    const char * noun() const { return model ? "model" : "LoRA"; }
+};
+
+// 400 for a path that is not a model file's; 404 (missing_code) when the file is not there. True when
+// the file is there.
+bool target_file(const Target & t, const std::string & dir, const std::string & rel, const char * missing_code,
+                 std::string & file, std::string & out, int & status) {
     std::string error;
     if (!valid_dest(rel, error) || !is_model_file_name(rel.substr(rel.rfind('/') + 1))) {
-        out    = err_json("not a LoRA file: " + rel, "invalid_request");
+        out    = err_json(std::string("not a ") + t.noun() + " file: " + rel, "invalid_request");
         status = 400;
         return false;
     }
     file = dir + "/" + rel;
     if (!is_file(file)) {
-        out    = err_json("no LoRA " + rel, missing_code);
+        out    = err_json(std::string("no ") + t.noun() + " " + rel, missing_code);
         status = 404;
         return false;
     }
     return true;
+}
+
+// The sidecar with the catalog's link as its source when it names none.
+Json with_source(Json sidecar, const Target & t) {
+    if (!t.known_source.empty() && str_of(ps5sd_const(sidecar), "source").empty()) {
+        ps5sd_of(sidecar)["source"] = t.known_source;
+    }
+    return sidecar;
+}
+
+std::string view_of(const Target & t, const std::string & rel, const std::string & file) {
+    return dump(lora_info_view(rel, with_source(read_sidecar(file), t), !find_preview_on_disk(file).empty()));
 }
 
 int caught(const std::exception * e, std::string & out) {
@@ -1222,17 +1482,10 @@ int caught(const std::exception * e, std::string & out) {
     return 500;
 }
 
-}  // namespace
-
-int lora_info_get(const std::string & dir, const std::string & rel, std::string & out) {
+// A route's body with nothing thrown out of it.
+int guarded(std::string & out, const std::function<int()> & fn) {
     try {
-        std::string file;
-        int         status = 0;
-        if (!lora_file(dir, rel, "not_found", file, out, status)) {
-            return status;
-        }
-        out = dump(lora_info_view(rel, read_sidecar(file), !find_preview_on_disk(file).empty()));
-        return 200;
+        return fn();
     } catch (const std::exception & e) {
         return caught(&e, out);
     } catch (...) {
@@ -1240,11 +1493,24 @@ int lora_info_get(const std::string & dir, const std::string & rel, std::string 
     }
 }
 
-int lora_info_post(const std::string & dir, const std::string & rel, const std::string & body, std::string & out) {
-    try {
+int info_get(const Target & t, const std::string & dir, const std::string & rel, std::string & out) {
+    return guarded(out, [&] {
         std::string file;
         int         status = 0;
-        if (!lora_file(dir, rel, "not_found", file, out, status)) {
+        if (!target_file(t, dir, rel, "not_found", file, out, status)) {
+            return status;
+        }
+        out = view_of(t, rel, file);
+        return 200;
+    });
+}
+
+int info_post(const Target & t, const std::string & dir, const std::string & rel, const std::string & body,
+              std::string & out) {
+    return guarded(out, [&] {
+        std::string file;
+        int         status = 0;
+        if (!target_file(t, dir, rel, "not_found", file, out, status)) {
             return status;
         }
         const Json  j = Json::parse(body, nullptr, false);
@@ -1256,37 +1522,34 @@ int lora_info_post(const std::string & dir, const std::string & rel, const std::
             return 400;
         }
         if (changed && !update_sidecar(file, [&](Json & sc) {
-                bool ignored = false;
+                bool        ignored = false;
                 std::string e;
                 apply_info_post(sc, j, ignored, e);
             }, error)) {
             out = err_json(error, "server_error");
             return 500;
         }
-        out = dump(lora_info_view(rel, read_sidecar(file), !find_preview_on_disk(file).empty()));
+        out = view_of(t, rel, file);
         return 200;
-    } catch (const std::exception & e) {
-        return caught(&e, out);
-    } catch (...) {
-        return caught(nullptr, out);
-    }
+    });
 }
 
-int lora_preview_get(const std::string & dir, const std::string & rel, std::string & out, std::string & content_type) {
-    content_type = "application/json";
-    try {
+int preview_get(const Target & t, const std::string & dir, const std::string & rel, std::string & out,
+                std::string & content_type) {
+    content_type     = "application/json";
+    const int status = guarded(out, [&] {
         std::string file;
-        int         status = 0;
-        if (!lora_file(dir, rel, "not_found", file, out, status)) {
-            return status;
+        int         st = 0;
+        if (!target_file(t, dir, rel, "not_found", file, out, st)) {
+            return st;
         }
         const std::string preview = find_preview_on_disk(file);
-        struct stat       st;
-        if (preview.empty() || ::stat(preview.c_str(), &st) != 0) {
+        struct stat       info;
+        if (preview.empty() || ::stat(preview.c_str(), &info) != 0) {
             out = err_json("no preview for " + rel, "not_found");
             return 404;
         }
-        if (static_cast<uint64_t>(st.st_size) > kMaxPreview) {
+        if (static_cast<uint64_t>(info.st_size) > kMaxPreview) {
             out = err_json("the preview of " + rel + " is over 16 MiB", "payload_too_large");
             return 413;
         }
@@ -1295,30 +1558,104 @@ int lora_preview_get(const std::string & dir, const std::string & rel, std::stri
             out = err_json("no preview for " + rel, "not_found");
             return 404;
         }
-        std::string bytes(static_cast<size_t>(st.st_size), '\0');
+        std::string  bytes(static_cast<size_t>(info.st_size), '\0');
         const size_t got = std::fread(&bytes[0], 1, bytes.size(), f);
         std::fclose(f);
         bytes.resize(got);
         out          = std::move(bytes);
         content_type = preview_content_type(preview);
         return 200;
-    } catch (const std::exception & e) {
+    });
+    if (status != 200) {
         content_type = "application/json";
-        return caught(&e, out);
-    } catch (...) {
-        content_type = "application/json";
-        return caught(nullptr, out);
+    }
+    return status;
+}
+
+// Writes an example image as the preview: <stem>.preview.<ext>, then the other <stem>.preview.* go.
+// The name of the file written, "" with a message otherwise.
+std::string save_preview(const std::string & file, const std::string & content_type, const std::string & bytes,
+                         std::string & error) {
+    const std::string ext = preview_extension(content_type);
+    if (bytes.empty() || bytes.size() > kMaxImage || ext.empty()) {
+        error = "the image is not a PNG, JPEG or WebP of at most 4 MB";
+        return {};
+    }
+    const std::string path = preview_path(file, ext);
+    if (!write_file_atomic(path, bytes, 0666, error)) {
+        return {};
+    }
+    for (const char * other : kPreviewExts) {
+        if (ext != other) {
+            ::unlink(preview_path(file, other).c_str());
+        }
+    }
+    return base_name_of(path);
+}
+
+// The preview's names in the sidecar: ps5sd.preview and its level (none when the image had none).
+void note_preview(Json & sidecar, const std::string & name, const Json & image) {
+    Json & p         = ps5sd_of(sidecar);
+    p["preview"]     = name;
+    const auto level = image.is_object() ? image.find("nsfw_level") : image.end();
+    if (image.is_object() && level != image.end() && level->is_number_integer()) {
+        p["preview_nsfw_level"] = level->get<int>();
+    } else {
+        p.erase("preview_nsfw_level");
     }
 }
 
-namespace {
+int preview_set(const Target & t, const std::string & dir, const std::string & rel, const std::string & body,
+                const LookupIo & io, std::string & out) {
+    return guarded(out, [&] {
+        std::string file;
+        int         status = 0;
+        if (!target_file(t, dir, rel, "not_found", file, out, status)) {
+            return status;
+        }
+        const Json j  = Json::parse(body, nullptr, false);
+        const auto it = j.is_object() ? j.find("image") : j.end();
+        if (!j.is_object() || it == j.end() || !it->is_number_integer() || it->get<int64_t>() < 0) {
+            out = err_json("the body is {\"image\": n}, n the number of an example image (from 0)", "invalid_request");
+            return 400;
+        }
+        const Json & images = ps5sd_const(read_sidecar(file)).value("images", Json::array());
+        const size_t n      = static_cast<size_t>(it->get<int64_t>());
+        if (!images.is_array() || n >= images.size() || str_of(images[n], "url").empty()) {
+            out = err_json(rel + " has no example image " + std::to_string(n), "invalid_request");
+            return 400;
+        }
+        const Json image = images[n];
+        if (io.cancelled && io.cancelled()) {
+            out = err_json("the app is stopping", "stopping");
+            return 503;
+        }
+        std::string content_type, bytes, error;
+        if (!io.get_image || !io.get_image(str_of(image, "url"), content_type, bytes, error)) {
+            out = err_json("cannot fetch the image: " + error, "bad_gateway");
+            return 502;
+        }
+        const std::string name = save_preview(file, content_type, bytes, error);
+        if (name.empty()) {
+            out = err_json(error, error.rfind("the image", 0) == 0 ? "bad_gateway" : "server_error");
+            return error.rfind("the image", 0) == 0 ? 502 : 500;
+        }
+        if (!update_sidecar(file, [&](Json & sc) { note_preview(sc, name, image); }, error)) {
+            out = err_json(error, "server_error");
+            return 500;
+        }
+        out = view_of(t, rel, file);
+        return 200;
+    });
+}
 
 enum class Got { Ok, Missing, Failed };
 
-int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo & io, std::string & out) {
+int lookup_impl(const Target & t, const std::string & dir, const std::string & rel, bool hash, const LookupIo & io,
+                std::string & out) {
     std::string file;
     int         status = 0;
-    if (!lora_file(dir, rel, "no_lora", file, out, status)) {
+    if (!target_file(t, dir, rel, t.model ? "no_model" : "no_lora", file, out, status)) {
         return status;
     }
     const auto stopping = [&] { return io.cancelled && io.cancelled(); };
@@ -1326,9 +1663,15 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
         out = err_json("the app is stopping", "stopping");
         return 503;
     };
-    const Json        sidecar    = read_sidecar(file);
+    const Json        sidecar    = with_source(read_sidecar(file), t);
     const std::string version_id = sidecar_civitai_version(sidecar);
     const std::string repo       = sidecar_hf_repo(sidecar);
+    // what the lookup writes keeps the catalog's link
+    const auto keep_source = [&](Json & sc) {
+        if (!t.known_source.empty() && str_of(ps5sd_const(sc), "source").empty()) {
+            ps5sd_of(sc)["source"] = t.known_source;
+        }
+    };
 
     std::string fail;
     // One JSON from a server: Ok (HTTP 200, an object), Missing (HTTP 4xx), Failed (cannot be reached,
@@ -1360,8 +1703,9 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
         return 502;
     };
 
-    Json version, hf;
-    bool via_civitai = false, via_hf = false;
+    Json        version, hf;
+    std::string readme;
+    bool        via_civitai = false, via_hf = false;
     if (stopping()) {
         return stop();
     }
@@ -1373,29 +1717,41 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
         via_civitai = g == Got::Ok;
     }
     if (!via_civitai && !repo.empty()) {
-        const size_t slash = repo.find('/');
-        const Got g = get("https://huggingface.co/api/models/" + url_encode(repo.substr(0, slash)) + "/" +
-                              url_encode(repo.substr(slash + 1)),
-                          "Hugging Face", false, hf);
+        const size_t      slash = repo.find('/');
+        const std::string path  = url_encode(repo.substr(0, slash)) + "/" + url_encode(repo.substr(slash + 1));
+        const Got         g     = get("https://huggingface.co/api/models/" + path, "Hugging Face", false, hf);
         if (g == Got::Failed) {
             return bad_gateway();
         }
         via_hf = g == Got::Ok;
+        if (via_hf && !stopping()) {
+            // the model card, for the description (it may not be there)
+            int         st = 0;
+            std::string body, error;
+            if (io.get_text("https://huggingface.co/" + path + "/raw/main/README.md", st, body, error) && st == 200) {
+                readme = body;
+            }
+        }
     }
     if (!via_civitai && !via_hf) {
+        if (!hash) {
+            out = err_json(std::string("no link to look this ") + t.noun() + " up by, and its SHA-256 was not asked for",
+                           "not_found");
+            return 404;
+        }
         // The file's SHA-256, kept while its size and time stay the same.
         struct stat st;
         if (::stat(file.c_str(), &st) != 0) {
-            out = err_json("no LoRA " + rel, "no_lora");
+            out = err_json(std::string("no ") + t.noun() + " " + rel, t.model ? "no_model" : "no_lora");
             return 404;
         }
-        const uint64_t    size  = static_cast<uint64_t>(st.st_size);
-        const int64_t     mtime = static_cast<int64_t>(st.st_mtime);
-        const Json &      ps    = ps5sd_const(sidecar);
-        std::string       sha   = str_of(ps, "sha256");
-        const auto        s_it  = ps.find("sha256_size");
-        const auto        m_it  = ps.find("sha256_mtime");
-        const bool cached = sha.size() == 64 && s_it != ps.end() && m_it != ps.end() && s_it->is_number_integer() &&
+        const uint64_t size   = static_cast<uint64_t>(st.st_size);
+        const int64_t  mtime  = static_cast<int64_t>(st.st_mtime);
+        const Json &   ps     = ps5sd_const(sidecar);
+        std::string    sha    = str_of(ps, "sha256");
+        const auto     s_it   = ps.find("sha256_size");
+        const auto     m_it   = ps.find("sha256_mtime");
+        const bool     cached = sha.size() == 64 && s_it != ps.end() && m_it != ps.end() && s_it->is_number_integer() &&
                             m_it->is_number_integer() && s_it->get<uint64_t>() == size && m_it->get<int64_t>() == mtime;
         if (!cached) {
             std::string error;
@@ -1407,10 +1763,11 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
                 return 500;
             }
             if (!update_sidecar(file, [&](Json & sc) {
-                    Json & p         = ps5sd_of(sc);
+                    Json & p          = ps5sd_of(sc);
                     p["sha256"]       = sha;
                     p["sha256_size"]  = size;
                     p["sha256_mtime"] = mtime;
+                    keep_source(sc);
                 }, error)) {
                 out = err_json(error, "server_error");
                 return 500;
@@ -1430,9 +1787,10 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
     if (!via_civitai && !via_hf) {
         std::string error;
         if (!update_sidecar(file, [&](Json & sc) {
-                Json & p      = ps5sd_of(sc);
+                Json & p       = ps5sd_of(sc);
                 p["lookup"]    = "not_found";
                 p["looked_up"] = now;
+                keep_source(sc);
             }, error)) {
             out = err_json(error, "server_error");
             return 500;
@@ -1442,7 +1800,7 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
     }
 
     // what the answer fills in
-    Json model;  // null unless Civitai's model page answered
+    Json                        model;  // null unless Civitai's model page answered
     std::function<void(Json &)> fill;
     if (via_civitai) {
         const std::string model_id = id_of(version.value("modelId", Json()));
@@ -1454,12 +1812,12 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
         }
         fill = [&](Json & sc) { civitai_to_sidecar(version, model, sc, now); };
     } else {
-        fill = [&](Json & sc) { hf_to_sidecar(hf, repo, sc, now); };
+        fill = [&](Json & sc) { hf_to_sidecar(hf, repo, sc, now, readme); };
     }
 
-    // the preview: only when the LoRA has none (a user's own stays, and so does one of ours)
+    // the preview: only when the file has none (a user's own stays, and so does one of ours)
     std::string preview_name;
-    int         preview_level = -1;
+    Json        preview_image;
     if (find_preview_on_disk(file).empty() && io.get_image && !stopping()) {
         Json scratch = sidecar;
         fill(scratch);
@@ -1467,16 +1825,9 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
         const int    pick   = pick_preview_image(images);
         if (pick >= 0) {
             std::string content_type, bytes, error;
-            if (io.get_image(str_of(images[static_cast<size_t>(pick)], "url"), content_type, bytes, error) &&
-                !bytes.empty() && bytes.size() <= kMaxImage && !preview_extension(content_type).empty()) {
-                const std::string path = preview_path(file, preview_extension(content_type));
-                if (write_file_atomic(path, bytes, 0666, error)) {
-                    preview_name = base_name_of(path);
-                    const auto level = images[static_cast<size_t>(pick)].find("nsfw_level");
-                    if (level != images[static_cast<size_t>(pick)].end() && level->is_number_integer()) {
-                        preview_level = level->get<int>();
-                    }
-                }
+            preview_image = images[static_cast<size_t>(pick)];
+            if (io.get_image(str_of(preview_image, "url"), content_type, bytes, error)) {
+                preview_name = save_preview(file, content_type, bytes, error);
             }
         }
     }
@@ -1485,14 +1836,9 @@ int lookup_impl(const std::string & dir, const std::string & rel, const LookupIo
     std::string error;
     if (!update_sidecar(file, [&](Json & sc) {
             fill(sc);
-            Json & p = ps5sd_of(sc);
+            keep_source(sc);
             if (!preview_name.empty()) {
-                p["preview"] = preview_name;
-                if (preview_level >= 0) {
-                    p["preview_nsfw_level"] = preview_level;
-                } else {
-                    p.erase("preview_nsfw_level");
-                }
+                note_preview(sc, preview_name, preview_image);
             }
             after = sc;
         }, error)) {
@@ -1508,22 +1854,67 @@ bool token_present(const std::string & path) {
     if (f == nullptr) {
         return false;
     }
-    char   line[512];
+    char         line[512];
     const char * got = std::fgets(line, sizeof(line), f);
     std::fclose(f);
     return got != nullptr && !trim_of(line).empty();
 }
 
+Target lora_target() {
+    return Target{};
+}
+
+Target model_target(const std::string & known_source) {
+    Target t;
+    t.model        = true;
+    t.known_source = known_source;
+    return t;
+}
+
 }  // namespace
 
+int lora_info_get(const std::string & dir, const std::string & rel, std::string & out) {
+    return info_get(lora_target(), dir, rel, out);
+}
+
+int lora_info_post(const std::string & dir, const std::string & rel, const std::string & body, std::string & out) {
+    return info_post(lora_target(), dir, rel, body, out);
+}
+
+int lora_preview_get(const std::string & dir, const std::string & rel, std::string & out, std::string & content_type) {
+    return preview_get(lora_target(), dir, rel, out, content_type);
+}
+
 int lora_lookup(const std::string & dir, const std::string & rel, const LookupIo & io, std::string & out) {
-    try {
-        return lookup_impl(dir, rel, io, out);
-    } catch (const std::exception & e) {
-        return caught(&e, out);
-    } catch (...) {
-        return caught(nullptr, out);
-    }
+    return guarded(out, [&] { return lookup_impl(lora_target(), dir, rel, true, io, out); });
+}
+
+int lora_preview_set(const std::string & dir, const std::string & rel, const std::string & body, const LookupIo & io,
+                     std::string & out) {
+    return preview_set(lora_target(), dir, rel, body, io, out);
+}
+
+int model_info_get(const std::string & dir, const std::string & rel, const std::string & known_source, std::string & out) {
+    return info_get(model_target(known_source), dir, rel, out);
+}
+
+int model_info_post(const std::string & dir, const std::string & rel, const std::string & known_source,
+                    const std::string & body, std::string & out) {
+    return info_post(model_target(known_source), dir, rel, body, out);
+}
+
+int model_preview_get(const std::string & dir, const std::string & rel, std::string & out, std::string & content_type) {
+    return preview_get(model_target(""), dir, rel, out, content_type);
+}
+
+int model_lookup(const std::string & dir, const std::string & rel, const std::string & known_source, bool hash,
+                 const LookupIo & io, std::string & out) {
+    return guarded(out, [&] { return lookup_impl(model_target(known_source), dir, rel, hash, io, out); });
+}
+
+int model_preview_set(const std::string & dir, const std::string & rel, const std::string & known_source,
+                      const std::string & body, const LookupIo & io, std::string & out) {
+    return preview_set(model_target(known_source), dir, rel, body, io, out);
 }
 
 int tokens_get(const std::string & hf_file, const std::string & civitai_file, std::string & out) {

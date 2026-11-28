@@ -342,6 +342,28 @@ PS5_HOST=<console IP> scripts/ps5sd-app.sh model my-finetune
 
 The script only writes `model.txt`; press **Use** in the web UI, or restart the title, to load the model.
 
+## Model info and example pictures
+
+**Info** in a model's **⋯** menu (on the Models tab, **Installed**) shows what the console knows about the
+model's main file: the description, the base model, the link to its Civitai or Hugging Face page, pictures made
+with it, and your notes, which you can change and **Save**. It is kept as a LoRA's is (below): `name.json` and
+`name.preview.png` next to the file in the models folder. Deleting the model deletes both.
+
+- **Look up online** asks Civitai and Hugging Face. A model from the catalog is asked on Hugging Face by the
+  catalog's link, and the description is its model card. A model downloaded from a Civitai or Hugging Face
+  link gets its info on its own when the download ends. Any other file is found by its SHA-256, as a LoRA is:
+  the console reads the whole file first, which takes a while for a model of several GB. A GGUF that someone
+  made from a model is often not on Civitai.
+- **Press a picture** to see what it was made with (the prompt, steps, CFG, sampler, seed and size, when
+  Civitai says). A mature picture stays blurred until you press it once. Then:
+  - **Use its settings** puts the prompt and the settings into the Create tab, as **Use all** does for your
+    own images. The model is loaded first when another one is in use. LoRAs that the picture used and that
+    are installed go in too; the message names the ones that are not, and a sampler that sd.cpp does not
+    have (the default stays). The same seed gives another picture on another GPU, so expect the look, not
+    the same image.
+  - **Make it the preview** keeps the picture on the console as the model's picture, shown in the list.
+  - **Save the picture** saves it on the device you browse with (Civitai's whole picture, not the small one).
+
 ## LoRAs
 
 A LoRA adds a style, a character or a look to a model. It works only with models of the family it was
@@ -410,6 +432,9 @@ LoRA, which is also A1111's name. Neither file shows as a LoRA or a model. Delet
 - **Look up all** (above the list) does the LoRAs that have no info yet, one after the other, with a **Stop**.
   A file that Civitai does not know is marked and not asked again.
 - A LoRA downloaded in the web UI gets its info on its own when the download ends.
+- **Press a picture** in Info for what it was made with, **Use its settings**, **Make it the preview** and
+  **Save the picture**, as for a model ([Model info and example pictures](#model-info-and-example-pictures)).
+  Use its settings keeps the model in use and puts the LoRA into the form.
 - **The trigger words are a list.** Each word or phrase is a chip, on or off; you add your own and remove
   ones in Info, and turn them on and off under a LoRA you picked on the Create tab. A lookup makes one chip of
   each of Civitai's trained words. The mode says what goes into the prompt for each image: all the words

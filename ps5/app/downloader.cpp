@@ -683,6 +683,8 @@ void fetch_pieces(Item & item, const Probe & p0, const std::string & url, int fd
 // A LoRA came in: where it came from goes into its info file, then its lookup runs on a thread of its
 // own (a failure is logged, not shown). Best effort.
 void after_lora_download(const std::string & url, const std::string & dest);
+// The same for a model from a link; its lookup never hashes the file.
+void after_model_download(const std::string & url, const std::string & dest);
 
 void run_one(Item & item) {
     DownloadRecord rec;
@@ -884,6 +886,8 @@ void run_one(Item & item) {
     }
     if (done_kind == "loras") {
         after_lora_download(done_url, done_dest);
+    } else if (done_kind == "models" && catalog_id.empty()) {
+        after_model_download(done_url, done_dest);
     }
 }
 
@@ -982,6 +986,45 @@ int lora_lookup_route(const std::string & rel, std::string & out) {
     const int   status = lora_lookup(g_cfg.loras_dir, rel, lookup_io(client), answer_body);
     out                = answer_body;
     return status;
+}
+
+// POST models/lookup/<path> and the lookup after a model's download (hash false: no SHA-256 of a file of
+// many GB on its own). A catalog file is looked up by the catalog's link.
+int model_lookup_route(const std::string & rel, bool hash, std::string & out) {
+    HttpClient  client;
+    std::string answer_body;
+    const int   status = model_lookup(g_cfg.models_dir, rel, catalog_source(rel, g_cfg.models_dir), hash,
+                                      lookup_io(client), answer_body);
+    out                = answer_body;
+    return status;
+}
+
+// POST loras/preview/<path>, models/preview/<path>: an example image becomes the preview.
+int preview_set_route(bool model, const std::string & rel, const std::string & body, std::string & out) {
+    HttpClient client;
+    return model ? model_preview_set(g_cfg.models_dir, rel, catalog_source(rel, g_cfg.models_dir), body,
+                                     lookup_io(client), out)
+                 : lora_preview_set(g_cfg.loras_dir, rel, body, lookup_io(client), out);
+}
+
+// A model came from a link (not the catalog's): its sidecar keeps the link, and Civitai or Hugging Face
+// fill in the rest when the link names a model there.
+void after_model_download(const std::string & url, const std::string & dest) {
+    Source      src;
+    std::string error;
+    const bool  civitai = classify_url(url, src, error) && src.kind == "civitai";
+    if (!note_lora_source(g_cfg.models_dir + "/" + dest, url, civitai ? src.civitai_version : std::string(), error)) {
+        std::printf("ps5sd: model %s: cannot write its info file: %s\n", dest.c_str(), error.c_str());
+        return;
+    }
+    std::thread([dest] {
+        run_guarded("model lookup", [&] {
+            std::string body;
+            const int   status = model_lookup_route(dest, false, body);
+            std::printf("ps5sd: model %s: lookup answered %d%s\n", dest.c_str(), status,
+                        status == 200 ? "" : (" " + body.substr(0, 200)).c_str());
+        });
+    }).detach();
 }
 
 void after_lora_download(const std::string & url, const std::string & dest) {
@@ -1533,6 +1576,15 @@ int downloader_route(const std::string & method, const std::string & path, const
         }
         if (method == "POST" && path.rfind("loras/lookup/", 0) == 0) {
             return lora_lookup_route(path.substr(13), out);
+        }
+        if (method == "POST" && path.rfind("models/lookup/", 0) == 0) {
+            return model_lookup_route(path.substr(14), true, out);
+        }
+        if (method == "POST" && path.rfind("loras/preview/", 0) == 0) {
+            return preview_set_route(false, path.substr(14), body, out);
+        }
+        if (method == "POST" && path.rfind("models/preview/", 0) == 0) {
+            return preview_set_route(true, path.substr(15), body, out);
         }
         if (method == "GET" && path == "tokens") {
             return tokens_get(g_cfg.hf_token_file, g_cfg.civitai_token_file, out);

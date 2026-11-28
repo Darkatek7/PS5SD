@@ -767,7 +767,26 @@ Tested on the console ([CONSOLE.md](docs/CONSOLE.md#flux3-klein-at-1024x1024-aft
   While the page's own image waits behind another (an image added to the queue during a run with Random prompt
   lines up before the run's next one), the page shows the one that runs: its step, the bar and its preview.
 
+## 1.8.6: model info and example pictures, and LoRAs that do not fit, not released yet
+
+- [x] **LoRAs that leave too little memory**: a quantized model applies its LoRAs while it runs, and they stay
+  next to the weights. Krea 2 Turbo (Q4_K_M) with a LoRA of 1.56 GB ended the title. The server now refuses
+  such a run at once (code `out_of_memory`), and the memory hint says so before. Host tests; the console test
+  is open.
+- [x] **Model info** ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26)): Info and Look up online on a
+  model, as on a LoRA: the description, base model, link, pictures and notes, in a sidecar next to the model
+  file. A catalog model is looked up on Hugging Face by the catalog's link, with its model card as the
+  description; a model downloaded from a link gets its info when the download ends.
+- [x] **Example pictures** (issue 26): press one for what it was made with; Use its settings (prompt, steps,
+  CFG, sampler, seed, size, LoRAs) in the Create tab, Make it the preview, Save the picture. Mature pictures
+  stay blurred until pressed.
+- [ ] **On the console**: Krea 2 Turbo with the 1.56 GB LoRA is refused at once, and runs without it and
+  with a small LoRA; a model's lookup by its hash (the time goes into CONSOLE.md); a catalog model's lookup.
+
 ## 1.x, no version yet
+
+- [ ] **A fuller Civitai page** ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26), optional): a model's
+  page in the web UI with all its versions, files and pictures, from the search and from Info.
 
 - [ ] **Fix faces** (ADetailer): sd.cpp's detail pass smeared the faces on the console, or turned them into
   blocks of pixels (CONSOLE.md, 2026-11-19). Find out why (the Vulkan backend, the VAE's tiles, the crop's

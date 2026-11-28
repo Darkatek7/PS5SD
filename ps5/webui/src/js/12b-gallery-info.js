@@ -229,7 +229,8 @@
     var p = st.pendingInfo;
     if (!p || st.sw || swPost) return;
     st.pendingInfo = null;
-    if (p.id === key) applyInfo(p.j, p.name, false);
+    if (p.id === key && p.example) applyExample(p.example.meta, p.example.x, p.name);
+    else if (p.id === key) applyInfo(p.j, p.name, false);
     else toast('The model did not change, so the settings of ' + p.name + ' are not in the form.', 7000);
   }
 

@@ -274,7 +274,10 @@ class MockDownloads:
 
 
 class MockModels:
-    """In-memory stand-in for GET /models, POST /models/active and DELETE /models/<id>."""
+    """In-memory stand-in for GET /models, POST /models/active, DELETE /models/<id> and the model info routes
+    (models/info, models/preview, models/lookup; their path is an entry's model_path). A lookup of a file with
+    "Krea" in its name answers not_found, one with "sd_turbo" takes three seconds (the hash); the others find an
+    entry with example pictures and what they were made with (synthetic text)."""
 
     DIR = "/data/PS5SD/models/"
     EXT = (".gguf", ".safetensors", ".ckpt", ".sft")
@@ -351,6 +354,92 @@ class MockModels:
         self.until = 0.0
         self.standby = False
         self.load_error = None
+        # the info files that exist from the start, as GET models/info answers them (model_path -> fields)
+        self.info = {"stable-diffusion-xl-base-1.0-Q8_0.gguf": self._found("stable-diffusion-xl-base-1.0-Q8_0.gguf", True)}
+        self.info["stable-diffusion-xl-base-1.0-Q8_0.gguf"]["notes"] = "The catalog's SDXL."
+
+    @staticmethod
+    def _found(path, hf):
+        """What a lookup fills in: a description, a base, a link, and three pictures (one mature) with settings."""
+        stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        metas = [
+            {"prompt": "a lighthouse on a cliff at dusk, oil painting, warm light", "negative": "blurry, low quality",
+             "steps": 30, "cfg": 7, "sampler": "DPM++ 2M Karras", "scheduler": "Karras", "seed": 1234567,
+             "width": 1024, "height": 1024},
+            {"prompt": "a red fox in fresh snow, morning light, <lora:ink-sketch:0.7>", "steps": 25, "cfg": 5.5,
+             "sampler": "Euler a", "seed": 42, "width": 832, "height": 1216, "clip_skip": 2,
+             "loras": [{"name": "Ink Sketch", "weight": 0.7}, {"name": "Not Here Style", "weight": 0.5}]},
+            {"prompt": "a portrait in a dark studio", "steps": 20, "cfg": 4, "sampler": "DPM++ 3M SDE",
+             "scheduler": "Exponential", "seed": 7, "width": 896, "height": 1152},
+        ]
+        info = {"description": "Mock description of " + stem + ".\n\nFound by the mock lookup.", "base": "SDXL 1.0",
+                "lookup": "found", "looked_up": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "preview": True, "preview_nsfw_level": 1,
+                "images": [{"nsfw_level": lv, "width": 1024, "height": 1024, "meta": m} for lv, m in zip((1, 2, 8), metas)]}
+        if hf:
+            info["hf"] = {"repo": "example/" + stem, "url": "https://huggingface.co/example/" + stem}
+            info["source"] = "https://huggingface.co/example/" + stem + "/resolve/main/" + path
+        else:
+            info["civitai"] = {"model_id": 7, "version_id": 77, "model": stem, "version": "v1", "base_model": "SDXL 1.0",
+                               "url": "https://civitai.com/models/7?modelVersionId=77"}
+        return info
+
+    def _model_info(self, path):
+        out = {"path": path, "triggers": [], "trigger_mode": "all", "trigger_count": 2}
+        out.update(self.info.get(path, {}))
+        out["images"] = [dict(im, url=APP + "models/preview/" + urllib.parse.quote(path) + "?n=" + str(n))
+                         for n, im in enumerate(out.get("images", []))]
+        if not out["images"]:
+            out.pop("images")
+        return out
+
+    def _info_route(self, method, kind, path, body):
+        """models/info|preview|lookup/<model_path>."""
+        if path not in self.files or not path.lower().endswith(self.EXT):
+            return 404, {"error": {"code": "no_model" if kind == "lookup" else "not_found", "message": "no model " + path}}
+        if kind == "info" and method == "GET":
+            return 200, self._model_info(path)
+        if kind == "info" and method == "POST":
+            try:
+                data = json.loads(body or b"null")
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or any(k == "notes" and not isinstance(v, str) for k, v in data.items()):
+                return 400, {"error": "the body is not an object of notes, description"}
+            i = self.info.setdefault(path, {})
+            if data.get("notes"):
+                i["notes"] = data["notes"]
+            elif "notes" in data:
+                i.pop("notes", None)
+            return 200, self._model_info(path)
+        if kind == "preview" and method == "GET":
+            return "preview", path
+        if kind == "preview" and method == "POST":
+            try:
+                n = json.loads(body or b"null").get("image")
+            except (ValueError, AttributeError):
+                n = None
+            images = self.info.get(path, {}).get("images", [])
+            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(images):
+                return 400, {"error": {"code": "invalid_request", "message": path + " has no example image " + str(n)}}
+            i = self.info[path]
+            i["preview"] = True
+            i["preview_n"] = n
+            i["preview_nsfw_level"] = images[n].get("nsfw_level", 1)
+            return 200, self._model_info(path)
+        if kind == "lookup" and method == "POST":
+            if "Krea" in path:
+                i = self.info.setdefault(path, {})
+                i["lookup"] = "not_found"
+                return 404, {"error": {"code": "not_found", "message": "Civitai does not know this file"}}
+            if "sd_turbo" in path:
+                time.sleep(3)
+            notes = self.info.get(path, {}).get("notes")
+            self.info[path] = self._found(path, "sdxl" in path.lower())
+            if notes:
+                self.info[path]["notes"] = notes
+            return 200, self._model_info(path)
+        return 404, {"error": "not found"}
 
     def _entries(self):
         out = []
@@ -388,13 +477,22 @@ class MockModels:
         models = []
         for e in self._entries():
             main = e["files"][0] if e["files"] else ""
-            models.append({"id": e["id"], "name": e["name"], "kind": e["kind"], "defaults": e["defaults"],
-                           "base": e.get("base", ""), "bytes": sum(self.files[f] for f in e["files"] if f in self.files),
-                           "files": [self.DIR + f for f in e["files"]],
-                           "missing": [self.DIR + f for f in e["files"] if f not in self.files],
-                           "family": self.META.get(main, {}).get("family", ""),
-                           "part": self.META.get(main, {}).get("part", "") if e["kind"] == "file" else "",
-                           "format": self._format(e["files"])})
+            m = {"id": e["id"], "name": e["name"], "kind": e["kind"], "defaults": e["defaults"],
+                 "base": e.get("base", ""), "bytes": sum(self.files[f] for f in e["files"] if f in self.files),
+                 "files": [self.DIR + f for f in e["files"]],
+                 "missing": [self.DIR + f for f in e["files"] if f not in self.files],
+                 "family": self.META.get(main, {}).get("family", ""),
+                 "part": self.META.get(main, {}).get("part", "") if e["kind"] == "file" else "",
+                 "format": self._format(e["files"]), "model_path": main}
+            i = self.info.get(main)
+            if i is not None:
+                m["info"] = True
+                if i.get("preview"):
+                    m["preview"] = True
+                    m["preview_nsfw_level"] = i.get("preview_nsfw_level", 1)
+                if i.get("lookup"):
+                    m["lookup"] = i["lookup"]
+            models.append(m)
         return {"active": self.active, "loaded": "" if self.until else self.loaded,
                 "switching": bool(self.until), "standby": self.standby and not self.until,
                 "load_error": self.load_error, "models": models}
@@ -451,6 +549,18 @@ class MockModels:
                 self.active = mid
                 self.until = time.time() + 3
                 return 202, self._json()
+            mi = re.match(r"^/(info|preview|lookup)/(.+)$", rest)
+            if mi:
+                out = self._info_route(method, mi.group(1), urllib.parse.unquote(mi.group(2)), body)
+                if out[0] == "preview":
+                    i = self.info.get(out[1], {})
+                    if not i.get("preview"):
+                        return 404, {"error": "no preview"}
+                    q = urllib.parse.parse_qs(path.split("?", 1)[1]) if "?" in path else {}
+                    n = int(q.get("n", [i.get("preview_n", 0)])[0])
+                    h = sum(ord(c) for c in out[1]) + 61 * n
+                    return "raw", "image/png", make_png(160, 160, ((h * 37) % 200 + 30, (h * 91) % 200 + 30, (h * 53) % 200 + 30))
+                return out
             if method == "DELETE" and rest.startswith("/"):
                 mid = urllib.parse.unquote(rest[1:])
                 e = self._find(mid)
@@ -478,6 +588,7 @@ class MockModels:
                         kept.append(self.DIR + f)
                     else:
                         del self.files[f]
+                        self.info.pop(f, None)
                         deleted.append(self.DIR + f)
                 if e["kind"] == "preset":
                     # its saved presets go with it
@@ -679,7 +790,12 @@ class MockLoras:
             "notes": "Good with the Illustrious models too.", "looked_up": "2026-11-20T18:30:00Z", "lookup": "found",
             "civitai": {"model_id": 1, "version_id": 11, "model": "Ink Sketch", "version": "v1.0", "base_model": "SDXL 1.0",
                         "url": "https://civitai.com/models/1?modelVersionId=11"},
-            "images": [{"nsfw_level": 1}, {"nsfw_level": 2}, {"nsfw_level": 8}]},
+            "images": [{"nsfw_level": 1, "meta": {"prompt": "inksketch, a lighthouse on a cliff, <lora:ink-sketch:0.8>",
+                                                  "negative": "color", "steps": 28, "cfg": 6, "sampler": "DPM++ 2M Karras",
+                                                  "seed": 31337, "width": 1024, "height": 1024,
+                                                  "loras": [{"name": "Ink Sketch", "weight": 0.8},
+                                                            {"name": "add detail xl", "weight": 0.4}]}},
+                       {"nsfw_level": 2}, {"nsfw_level": 8, "meta": {"prompt": "monochrome, a city at night", "steps": 20}}]},
         "add-detail-xl.safetensors": {
             "trigger": "detailed", "base": "SDXL 1.0", "preview": True, "preview_nsfw_level": 8, "lookup": "found",
             "description": "Adds fine detail. Negative strength takes detail away.", "looked_up": "2026-11-19T09:00:00Z",
@@ -759,11 +875,12 @@ class MockLoras:
         if not out["triggers"]:
             out.pop("trigger")
         if out.get("preview"):
-            out["images"] = [dict(im, url=APP + "loras/preview/" + urllib.parse.quote(path)) for im in out.get("images", [])]
+            out["images"] = [dict(im, url=APP + "loras/preview/" + urllib.parse.quote(path) + "?n=" + str(n))
+                             for n, im in enumerate(out.get("images", []))]
         return out
 
-    def _png(self, path):
-        h = sum(ord(c) for c in path)
+    def _png(self, path, n=-1):
+        h = sum(ord(c) for c in path) + 61 * (n + 1)
         return make_png(160, 160, ((h * 37) % 200 + 30, (h * 91) % 200 + 30, (h * 53) % 200 + 30))
 
     def _lookup(self, path):
@@ -873,7 +990,20 @@ class MockLoras:
                 if m.group(1) == "preview" and method == "GET":
                     if not self.info.get(lora, {}).get("preview"):
                         return 404, {"error": "no preview"}
-                    return "raw", "image/png", self._png(lora)
+                    q = urllib.parse.parse_qs(path.split("?", 1)[1]) if "?" in path else {}
+                    return "raw", "image/png", self._png(lora, int(q.get("n", [self.info[lora].get("preview_n", -1)])[0]))
+                if m.group(1) == "preview" and method == "POST":
+                    try:
+                        n = json.loads(body or b"null").get("image")
+                    except (ValueError, AttributeError):
+                        n = None
+                    images = self.info.get(lora, {}).get("images", [])
+                    if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(images):
+                        return 400, {"error": {"code": "invalid_request", "message": lora + " has no example image " + str(n)}}
+                    i = self.info[lora]
+                    i["preview_n"] = n
+                    i["preview_nsfw_level"] = images[n].get("nsfw_level", 1)
+                    return 200, self._info(lora)
             if method == "DELETE" and rest.startswith("/"):
                 lora = urllib.parse.unquote(rest[1:])
                 if lora not in self.files:
@@ -1605,16 +1735,16 @@ class Handler(BaseHTTPRequestHandler):
             res = self.models.handle(self.command, self.path, body)
         elif self.loras is not None and re.match(r"^(/ps5sd/v1/app/(loras|tokens)|/sdapi/v1/(samplers|schedulers))(/|\?|$)", self.path):
             res = self.loras.handle(self.command, self.path, body)
-            if res is not None and res[0] == "raw":
-                data = res[2]
-                self.send_response(200)
-                self.send_header("Content-Type", res[1])
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
         elif self.mock is not None and re.match(r"^/ps5sd/v1/app/(catalog|downloads|hf/)", self.path):
             res = self.mock.handle(self.command, self.path, body)
+        if res is not None and res[0] == "raw":  # a picture: ("raw", content type, bytes)
+            data = res[2]
+            self.send_response(200)
+            self.send_header("Content-Type", res[1])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if res is not None:
             self._json(res[0], res[1])
             return

@@ -449,6 +449,17 @@ bool catalog_file_present(const CatalogFile & f, const std::string & models_dir)
     return is_file_of_size(p, f.bytes) || (f.alt_bytes != 0 && is_file_of_size(p, f.alt_bytes));
 }
 
+std::string catalog_source(const std::string & dest, const std::string & models_dir) {
+    for (const CatalogEntry & e : catalog()) {
+        for (const CatalogFile & f : e.files) {
+            if (dest == f.dest) {
+                return catalog_file_present(f, models_dir) ? f.url : "";
+            }
+        }
+    }
+    return "";
+}
+
 std::vector<std::string> update_catalog_presets(const std::string & presets_dir) {
     std::vector<std::string> updated;
     for (const auto & old : catalog_data::old_presets()) {

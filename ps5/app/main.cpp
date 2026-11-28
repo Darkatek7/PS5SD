@@ -1653,10 +1653,15 @@ bool set_api_key(bool on, std::string & error) {
 //   loras (GET)         {"loras": [{"name", "path", "bytes", "family", and where known "trigger",
 //                       "weight", "base", "preview", "info", "lookup"}]}; loras/<path> (DELETE)
 //                       also deletes the LoRA's info file and preview.
-//   loras/info/<path> (GET, POST), loras/preview/<path> (GET), loras/lookup/<path> (POST),
-//                       tokens (GET, POST): what is known about a LoRA, its preview image,
-//                       the lookup on Civitai or Hugging Face, and the token files of both
-//                       (lora_info.hpp; the lookup and the tokens are the downloader's).
+//   loras/info/<path> (GET, POST), loras/preview/<path> (GET, POST), loras/lookup/<path> (POST),
+//                       tokens (GET, POST): what is known about a LoRA, its preview image (POST
+//                       sets an example image as it), the lookup on Civitai or Hugging Face, and
+//                       the token files of both (lora_info.hpp; the lookup, POST preview and the
+//                       tokens are the downloader's).
+//   models/info/<path> (GET, POST), models/preview/<path> (GET, POST), models/lookup/<path>
+//                       (POST): the same for a model file; <path> is its "model_path" in GET
+//                       models. DELETE models/<id> also deletes the info file and preview of
+//                       each model file it deletes.
 //   upscalers (GET), upscalers/<file> (DELETE): the upscaler models in
 //                       /data/PS5SD/upscalers.
 //   settings (GET, POST) the app's settings (AppSettings): {"tv_images": bool,
@@ -2008,6 +2013,16 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
     } else if (m == "GET" && p == "models/files") {
         out    = model_files_json(kModels);
         status = 200;
+    } else if (m == "GET" && p.rfind("models/info/", 0) == 0) {
+        status = model_info_get(kModels, p.substr(12), catalog_source(p.substr(12), kModels), out);
+    } else if (m == "POST" && p.rfind("models/info/", 0) == 0) {
+        status = model_info_post(kModels, p.substr(12), catalog_source(p.substr(12), kModels),
+                                 body != nullptr ? std::string(body, body_len) : std::string(), out);
+    } else if (m == "GET" && p.rfind("models/preview/", 0) == 0) {
+        std::string type;
+        status = model_preview_get(kModels, p.substr(15), out, type);
+        ctype  = status == 200 ? (type == "image/png" ? "image/png" : type == "image/webp" ? "image/webp" : "image/jpeg")
+                               : "application/json";
     } else if (m == "GET" && p == "models") {
         const auto active = read_lines(kModel);
         out    = models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching);
@@ -2531,6 +2546,12 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
             status = error.rfind("no model", 0) == 0 || error.rfind("not a model", 0) == 0 ? 404 : 409;
         } else {
             std::printf("ps5sd: deleted model %s (%zu file(s), %zu kept)\n", id.c_str(), deleted.size(), kept.size());
+            for (const std::string & f : deleted) {
+                // a model file's info file and preview go with it (lora_info.hpp)
+                if (is_model_file_name(std::filesystem::u8path(f).filename().u8string())) {
+                    remove_model_extras(f);
+                }
+            }
             out    = removed_json(g_library, deleted, kept, active.empty() ? "" : active[0], loaded);
             status = 200;
         }

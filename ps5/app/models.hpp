@@ -196,6 +196,9 @@ std::string model_family(const ModelEntry & e);
 // model, else its checkpoint. The web UI groups the presets of one model by
 // it; a variant has its base's (create_preset copies the model arguments).
 std::string model_file(const ModelEntry & e);
+// The same file's path in models_dir ("diffusion_models/x.gguf"), the <path> of the models/info routes; ""
+// when it is not in that folder.
+std::string model_path(const ModelEntry & e, const std::string & models_dir);
 
 // For a single file that is only a part of a model (net_part: "diffusion
 // model", "text encoder" or "VAE"), why it cannot be loaded on its own and what

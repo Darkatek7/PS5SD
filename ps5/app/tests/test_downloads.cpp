@@ -307,8 +307,11 @@ int main() {
             }
         }
     }
+    check(catalog_source(sdxl.files[1].dest, models.u8string()) == sdxl.files[1].url, "a catalog file's link");
     fs::resize_file(models / sdxl.files[1].dest, 5);
     check(!catalog_files_present(sdxl, models.u8string()), "a file of another size does not count");
+    check(catalog_source(sdxl.files[1].dest, models.u8string()).empty(), "no link for a file of another size");
+    check(catalog_source("mine/not-in-the-catalog.gguf", models.u8string()).empty(), "no link for another file");
     {
         const CatalogEntry & klein = *find_catalog("flux3-klein-q4");
         const CatalogFile &  vae   = klein.files.back();

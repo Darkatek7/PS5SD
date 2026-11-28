@@ -5,6 +5,9 @@
 // A preview image is <stem>.preview.<png|jpeg|jpg|webp> (A1111's name too); a <stem>.png, .jpg, .jpeg or
 // .webp from A1111 counts as one as well.
 //
+// A model file has the same: <stem>.json and <stem>.preview.* next to it in the models folder, and the
+// same routes under models/ (model_info_get and the others below).
+//
 // This file holds the whole logic of the LoRA info routes: reading, merging and writing the sidecar
 // (unknown keys stay), the views the web UI gets, what Civitai's and Hugging Face's JSON fill in, the
 // lookup itself (the network is passed in as LookupIo, so ps5/app/tests runs it against fakes), HTML to
@@ -46,6 +49,9 @@ std::string preview_content_type(const std::string & path);
 std::string preview_extension(const std::string & content_type);
 // Deletes the sidecar and every <stem>.preview.* of a LoRA file (not A1111's <stem>.png).
 void remove_lora_extras(const std::string & file);
+// The same for a model file, but its <stem>.json goes only when it is ours (it has the key "ps5sd"): a
+// model folder may hold other JSON files.
+void remove_model_extras(const std::string & file);
 
 // ---- trigger words -------------------------------------------------------------------------------
 // A LoRA's trigger words are a list of items (a word or a phrase), each on or off, with a mode for what
@@ -244,8 +250,20 @@ bool apply_info_post(Json & sidecar, const Json & body, bool & changed, std::str
 // "description" and "sd version" stay; "ps5sd" is refreshed (civitai, images, lookup "found", looked_up).
 // model may be null.
 void civitai_to_sidecar(const Json & version, const Json & model, Json & sidecar, const std::string & looked_up);
-// Hugging Face's /api/models/<repo>: cardData.instance_prompt, cardData.base_model, the widget's images.
-void hf_to_sidecar(const Json & model, const std::string & repo, Json & sidecar, const std::string & looked_up);
+// Hugging Face's /api/models/<repo>: cardData.instance_prompt, cardData.base_model, the widget's images;
+// readme (the README.md, may be "") gives the description.
+void hf_to_sidecar(const Json & model, const std::string & repo, Json & sidecar, const std::string & looked_up,
+                   const std::string & readme = "");
+
+// What an example image was made with, from Civitai's "meta" of the image: {"prompt", "negative", "steps",
+// "cfg", "sampler", "scheduler", "seed", "width", "height", "clip_skip", "loras": [{"name", "weight"}]}.
+// Only what is there and makes sense; a number may come as a string. "sampler" and "scheduler" are
+// A1111's names as Civitai has them ("DPM++ 2M Karras", "Karras"); the web UI maps them. The prompt is
+// cut to 6000 bytes, the negative to 3000, a name to 200; at most 10 LoRAs. Null when nothing is left.
+Json civitai_image_meta(const Json & meta);
+// A model card (Hugging Face's README.md) as plain text: the YAML header, code blocks, images and
+// tables go, a link keeps its text, at most max_chars characters (as html_to_text).
+std::string markdown_to_text(const std::string & markdown, size_t max_chars = 2000);
 
 // HTML as plain text: tags out (a paragraph, heading, list item or <br> ends a line), entities decoded,
 // blank lines kept (never more than one), at most max_chars characters (an "…" ends a cut text).
@@ -263,8 +281,8 @@ std::string sidecar_civitai_version(const Json & sidecar);
 // The Hugging Face repository (owner/repo) of ps5sd.source, "" when it is not a Hugging Face link.
 std::string sidecar_hf_repo(const Json & sidecar);
 
-// A LoRA download finished: the sidecar gets ps5sd.source (the link it came from) and, for a Civitai link,
-// ps5sd.civitai.version_id ("" for another link). Creates the sidecar.
+// A download of a LoRA or a model finished: the sidecar gets ps5sd.source (the link it came from) and, for
+// a Civitai link, ps5sd.civitai.version_id ("" for another link). Creates the sidecar.
 bool note_lora_source(const std::string & file, const std::string & source, const std::string & civitai_version,
                       std::string & error);
 
@@ -321,6 +339,27 @@ int lora_preview_get(const std::string & dir, const std::string & rel, std::stri
 // "not_found" when they do not know the file (kept in the sidecar as lookup "not_found"); 404 "no_lora"
 // when the file is not there; 400 "invalid_request"; 502 when a server cannot be reached; 503 "stopping".
 int lora_lookup(const std::string & dir, const std::string & rel, const LookupIo & io, std::string & out);
+// POST loras/preview/<path> with {"image": n}: the sidecar's n-th example image (ps5sd.images, as GET info
+// lists them) becomes the preview. Our <stem>.preview.* is replaced; A1111's <stem>.png stays but no longer
+// counts. 200 as GET info; 400 "invalid_request" for a bad body or n; 404 "not_found"; 502 when the image
+// cannot be fetched (or is not a PNG, JPEG or WebP of at most 4 MB); 503 "stopping".
+int lora_preview_set(const std::string & dir, const std::string & rel, const std::string & body, const LookupIo & io,
+                     std::string & out);
+
+// The same routes for a model file: dir is the models folder and rel the file's path in it (a model's
+// "model_path" in GET models). Errors say "model", and the lookup's code for a missing file is "no_model".
+// known_source is where the file came from when its sidecar does not say (the catalog's link for a file
+// the catalog downloads), "" otherwise; the views show it as "source" and the lookup uses it and keeps it.
+int model_info_get(const std::string & dir, const std::string & rel, const std::string & known_source, std::string & out);
+int model_info_post(const std::string & dir, const std::string & rel, const std::string & known_source,
+                    const std::string & body, std::string & out);
+int model_preview_get(const std::string & dir, const std::string & rel, std::string & out, std::string & content_type);
+// hash false never reads the whole file (the lookup after a download): with no Civitai version and no
+// Hugging Face repository to ask, 404 "not_found" and the sidecar stays as it is.
+int model_lookup(const std::string & dir, const std::string & rel, const std::string & known_source, bool hash,
+                 const LookupIo & io, std::string & out);
+int model_preview_set(const std::string & dir, const std::string & rel, const std::string & known_source,
+                      const std::string & body, const LookupIo & io, std::string & out);
 
 // POST/GET tokens: the token files of Hugging Face and Civitai.
 // GET gives {"huggingface": bool, "civitai": bool}; POST takes {"civitai": "<token>"} and/or

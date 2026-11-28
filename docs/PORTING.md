@@ -315,6 +315,14 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   1.0 `patches/sdcpp/0058` did that; upstream does it since #2176. Upstream checks each LoRA path
   with `fs::canonical`, and `realpath()` fails on the PS5; `patches/sdcpp/0084` takes an absolute path
   that exists as it is then.
+- LoRA and model info (`lora_info.cpp`, host test `test_lora_info.cpp`): an A1111 sidecar `<name>.json` and a
+  preview `<name>.preview.<ext>` next to a LoRA or a model's main file. One set of functions serves both
+  (`lora_*` and `model_*`, the same code with another folder and noun). `main.cpp` answers `GET`/`POST
+  loras|models/info/<path>` and `GET .../preview/<path>`; the lookup and `POST .../preview/<path>` need the
+  network, so `downloader_route` answers them with the title's HTTPS client (`lookup_io`). The network comes in
+  as `LookupIo`, which the host test fakes. A model file that the catalog downloads has no sidecar of its own:
+  `catalog_source` (`download_core.cpp`) gives the catalog's link by the file's path and size, and the lookup
+  asks Hugging Face by it. `models_json` gives each entry's `model_path` and its preview fields.
 - Storage (`storage.hpp`, `GET /ps5sd/v1/app/storage`): the sizes of the models, LoRAs, gallery and
   upscalers folders (kept 30 s), the free space, and the USB drives. The title cannot read the free space
   itself: its `statvfs` answers 64 GiB with 16 GiB free for every path, and `statfs` is in no module it

@@ -1,10 +1,13 @@
-  // ---------- what the console knows about a LoRA: trigger words, strength, notes, a picture ----------
+  // ---------- what the console knows about a LoRA or a model: trigger words, strength, notes, pictures ----------
   // From the sidecar next to the file (AUTOMATIC1111's <name>.json). GET loras says per file whether there
   // is one (info, trigger, weight, base, preview, lookup); loras/info/<path> has the rest; loras/lookup/<path>
-  // asks Civitai or Hugging Face and fills it. The pictures of Civitai are blurred as in the search.
+  // asks Civitai or Hugging Face and fills it. A model's main file has the same under models/ (since 1.8.6;
+  // GET models gives its model_path). The pictures of Civitai are blurred as in the search. A picture of
+  // the lookup can be picked: its settings into the form, the preview, a copy on this device.
   var loraStamp = {};   // path: a number that changes with the picture (the address of the <img> changes)
-  var loraBusy = {};    // path: a lookup of it is under way
-  var liFor = null;     // the open Info dialog: {l, ticket}
+  var modelStamp = {};  // a model's model_path: the same
+  var loraBusy = {};    // path (a model's: 'model:' + model_path): a lookup of it is under way
+  var liFor = null;     // the open Info dialog: {l, model, title, ticket, data, pick}
   var look = null;      // Look up all: {list, i, stop, found, none, fail}
 
   // The console has the 1.8 LoRA routes (until a route says no): the Info and Look up items show.
@@ -28,6 +31,33 @@
 
   function loraPreviewUrl(path) {
     return APP + '/loras/preview/' + encodePath(path) + (loraStamp[path] ? '?t=' + loraStamp[path] : '');
+  }
+
+  function modelPreviewUrl(m) {
+    return APP + '/models/preview/' + encodePath(m.model_path) + (modelStamp[m.model_path] ? '?t=' + modelStamp[m.model_path] : '');
+  }
+
+  // The console has the model routes: its GET models gives model_path (1.8.6 on).
+  function modelTools(m) { return !!(m && m.model_path) && loraTools(); }
+
+  // A route of the open dialog's file: loras/<what>/<path> or models/<what>/<model_path>.
+  function infoUrl(f, what) {
+    return APP + (f.model ? '/models/' : '/loras/') + what + '/' + encodePath(f.model ? f.l.model_path : f.l.path);
+  }
+
+  // The entries of the library with this model file take what the console answered (presets share it).
+  function mergeModelInfo(m, d) {
+    var list = st.mdl && st.mdl.models ? st.mdl.models : [m];
+    if (list.indexOf(m) < 0) list = list.concat([m]);
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e.model_path !== m.model_path) continue;
+      e.info = true;
+      if (d.preview) e.preview = true; else delete e.preview;
+      if (d.preview_nsfw_level !== undefined) e.preview_nsfw_level = d.preview_nsfw_level; else delete e.preview_nsfw_level;
+      if (d.lookup) e.lookup = d.lookup; else delete e.lookup;
+    }
+    modelStamp[m.model_path] = new Date().getTime();
   }
 
   // The list's entry takes what the console answered (the info of one LoRA).
@@ -130,32 +160,41 @@
   }
 
   // ---- the Info dialog
-  function openLoraInfo(l) {
-    liFor = { l: l, ticket: (liFor ? liFor.ticket : 0) + 1 };
-    var my = liFor.ticket;
-    text($('li-title'), readable(l.name || loraName(l.path)));
-    text($('li-file'), l.path + (l.bytes > 0 ? ' · ' + bytes(l.bytes) : ''));
-    liSetTrig(l);
-    $('li-weight').value = l.weight ? l.weight : '';
+  function openLoraInfo(l) { openInfo(l, false, readable(l.name || loraName(l.path))); }
+
+  // m: an entry of GET models with a model_path (the default preset of a model with several).
+  function openModelInfo(m, title) { openInfo(m, true, title || titleOf(m)); }
+
+  function openInfo(l, model, title) {
+    liFor = { l: l, model: model, title: title, ticket: (liFor ? liFor.ticket : 0) + 1, data: null, pick: null };
+    var my = liFor.ticket, f = liFor;
+    text($('li-title'), title);
+    text($('li-file'), (model ? l.model_path : l.path) + (l.bytes > 0 ? ' · ' + bytes(l.bytes) : ''));
+    show('li-trig-box', !model);
+    show('li-weight-box', !model);
+    if (!model) liSetTrig(l);
+    $('li-weight').value = !model && l.weight ? l.weight : '';
     $('li-notes').value = '';
     clear($('li-imgs'));
     clear($('li-facts'));
+    liDrawPick();
     show('li-desc-box', false);
     text($('li-err'), '');
     $('li-save').disabled = true;
-    $('li-look').disabled = false;
-    text($('li-look'), 'Look up online');
+    var busy = !!loraBusy[busyKey(f)];
+    $('li-look').disabled = busy;
+    text($('li-look'), busy ? 'Looking up…' : 'Look up online');
     show('lidlg', true, 'flex');
-    $('li-trigger').focus();
-    req('GET', APP + '/loras/info/' + encodePath(l.path), null, function (code, data) {
+    (model ? $('li-notes') : $('li-trigger')).focus();
+    req('GET', infoUrl(f, 'info'), null, function (code, data) {
       if (!liFor || liFor.ticket !== my) return;
       if (code === 200 && data) {
-        drawLoraInfo(l, data);
+        drawInfo(f, data);
         $('li-save').disabled = false;
       } else if (code === 404) {
         closeLoraInfo();
-        toast(l.name + ' is not on the console any more.', 5000);
-        loadLoras(null);
+        toast(title + ' is not on the console any more.', 5000);
+        if (model) loadModels(null); else loadLoras(null);
       } else {
         text($('li-err'), errText(code, data, 'Could not read the info'));
         $('li-save').disabled = false;
@@ -178,15 +217,22 @@
     box.appendChild(row);
   }
 
+  function busyKey(f) { return f.model ? 'model:' + f.l.model_path : f.l.path; }
+
   // What the dialog shows of an answer: the fields to edit, then the facts, the description, the pictures.
-  function drawLoraInfo(l, d) {
-    liSetTrig(d);
-    $('li-weight').value = d.weight ? d.weight : '';
+  function drawInfo(f, d) {
+    var l = f.l;
+    f.data = d;
+    if (!f.model) {
+      liSetTrig(d);
+      $('li-weight').value = d.weight ? d.weight : '';
+    }
     $('li-notes').value = d.notes || '';
     var box = $('li-facts');
     clear(box);
     var c = d.civitai || {}, h = d.hf || {};
     if (d.base) liFact(box, 'Base model', d.base);
+    if (f.model && d.trigger) liFact(box, 'Words Civitai lists', d.trigger);
     if (c.url) liFact(box, 'Civitai', (c.model || 'model page') + (c.version ? ', ' + c.version : ''), c.url);
     if (h.url) liFact(box, 'Hugging Face', h.repo || h.url, h.url);
     if (d.source && d.source !== c.url && d.source !== h.url) liFact(box, 'Downloaded from', d.source, d.source);
@@ -197,9 +243,11 @@
     show('li-desc-box', !!d.description);
     var imgs = $('li-imgs');
     clear(imgs);
-    var shown = 0;
-    function add(src, level) {
-      var w = el('div', 'liimg');
+    f.pick = null;
+    f.tiles = [];
+    // n: the picture's number in d.images; -1 for the console's preview
+    function add(src, level, n, label) {
+      var w = el('div', 'liimg pick');
       var im = document.createElement('img');
       im.alt = '';
       im.src = src;
@@ -207,20 +255,138 @@
       im.setAttribute('referrerpolicy', 'no-referrer');
       w.appendChild(im);
       blurPicture(w, level);
+      // a mature one shows at the first press and is picked at the next
+      var reveal = w.onclick, revealKey = w.onkeydown;
+      w.onclick = function (e) {
+        if (reveal && reveal(e) === false) { w.setAttribute('role', 'button'); return false; }
+        liPick(f, n, w);
+        return false;
+      };
+      w.onkeydown = function (e) {
+        e = e || window.event;
+        if (e.keyCode !== 13 && e.keyCode !== 32) return true;
+        if (revealKey && w.className.indexOf(' shown') < 0 && w.className.indexOf(' nsfw') >= 0) {
+          revealKey(e);
+          w.setAttribute('role', 'button');
+          return false;
+        }
+        liPick(f, n, w);
+        if (e.preventDefault) e.preventDefault();
+        return false;
+      };
+      w.setAttribute('role', 'button');
+      w.tabIndex = 0;
+      if (level < CV_MATURE || !level) w.setAttribute('aria-label', label);
       imgs.appendChild(w);
-      shown++;
+      f.tiles.push(w);
     }
-    if (d.preview) add(loraPreviewUrl(l.path), d.preview_nsfw_level);
+    if (d.preview) add(f.model ? modelPreviewUrl(l) : loraPreviewUrl(l.path), d.preview_nsfw_level, -1, 'The preview');
     var im = d.images || [];
     for (var i = 0; i < im.length && i < 6; i++) {
       var u = liImgUrl(im[i].url);
-      if (u) add(u, im[i].nsfw_level);
+      if (u) add(u, im[i].nsfw_level, i, 'Picture ' + (i + 1));
     }
+    liDrawPick();
   }
 
   // A picture of the info: an https address (Civitai, Hugging Face), or one of the console's own previews.
   function liImgUrl(u) {
-    return /^\/ps5sd\/v1\/app\/loras\/preview\//.test(u) ? u : civImg(u);
+    return /^\/ps5sd\/v1\/app\/(loras|models)\/preview\//.test(u) ? u : civImg(u);
+  }
+
+  // ---- a picked picture: what it was made with, and what can be done with it
+  function liPick(f, n, tile) {
+    if (liFor !== f) return;
+    f.pick = f.pick === n ? null : n;
+    for (var i = 0; i < f.tiles.length; i++) {
+      f.tiles[i].className = f.tiles[i].className.replace(/ picked/g, '') + (f.tiles[i] === tile && f.pick !== null ? ' picked' : '');
+    }
+    liDrawPick();
+  }
+
+  // "Steps 25 · CFG 6.5 · DPM++ 2M Karras · Seed 42 · 832×1216", the prompt, the LoRAs.
+  function metaText(m) {
+    var bits = [];
+    if (m.steps) bits.push('Steps ' + m.steps);
+    if (m.cfg) bits.push('CFG ' + m.cfg);
+    if (m.sampler) bits.push(m.sampler + (m.scheduler && String(m.sampler).toLowerCase().indexOf(String(m.scheduler).toLowerCase()) < 0 ? ', ' + m.scheduler : ''));
+    else if (m.scheduler) bits.push(m.scheduler);
+    if (m.seed !== undefined) bits.push('Seed ' + m.seed);
+    if (m.width && m.height) bits.push(m.width + '×' + m.height);
+    if (m.clip_skip) bits.push('CLIP skip ' + m.clip_skip);
+    var out = bits.join(' · ');
+    var ls = [];
+    for (var i = 0; m.loras && i < m.loras.length; i++) ls.push(m.loras[i].name + (m.loras[i].weight ? ' ' + m.loras[i].weight : ''));
+    if (ls.length) out += (out ? '\n' : '') + 'LoRAs: ' + ls.join(', ');
+    if (m.prompt) out += (out ? '\n' : '') + 'Prompt: ' + (m.prompt.length > 400 ? m.prompt.slice(0, 400) + '…' : m.prompt);
+    if (m.negative) out += '\nNegative: ' + (m.negative.length > 200 ? m.negative.slice(0, 200) + '…' : m.negative);
+    return out;
+  }
+
+  function liDrawPick() {
+    var f = liFor, d = f && f.data, has = !!(d && ((d.images && d.images.length) || d.preview));
+    show('li-pick', has);
+    if (!has) return;
+    var n = f.pick, im = n !== null && n >= 0 && d.images ? d.images[n] : null;
+    show('li-pick-btns', n !== null, 'flex');
+    if (n === null) {
+      text($('li-pick-text'), 'Press a picture: what it was made with, Use its settings, Make it the preview, Save the picture.');
+      return;
+    }
+    var meta = im && im.meta;
+    text($('li-pick-text'), n < 0 ? 'The preview on the console.'
+      : meta ? 'Picture ' + (n + 1) + ': ' + metaText(meta) : 'Picture ' + (n + 1) + '. Civitai does not say what it was made with.');
+    show('li-use', !!meta, 'inline-block');
+    show('li-setprev', n >= 0, 'inline-block');
+  }
+
+  // A copy of the picked picture on this device: the whole picture when Civitai has one.
+  function liSave() {
+    var f = liFor, d = f && f.data, n = f ? f.pick : null;
+    if (!d || n === null) return;
+    var im = n >= 0 && d.images ? d.images[n] : null;
+    var whole = im ? String(im.full || im.url || '') : '';
+    var url = n < 0 ? (f.model ? modelPreviewUrl(f.l) : loraPreviewUrl(f.l.path)) : /^https:\/\//i.test(whole) ? whole : liImgUrl(whole);
+    if (!url) return;
+    var stem = String(f.title || 'picture').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'picture';
+    var name = stem + (n < 0 ? '-preview' : '-' + (n + 1));
+    var x = new XMLHttpRequest();
+    x.open('GET', url, true);
+    x.responseType = 'blob';
+    x.onload = function () {
+      if (x.status !== 200 || !x.response) { window.open(url, '_blank', 'noopener'); return; }
+      var type = x.response.type || '', ext = /png/.test(type) ? '.png' : /webp/.test(type) ? '.webp' : /gif/.test(type) ? '.gif' : '.jpeg';
+      var href = URL.createObjectURL(x.response), a = document.createElement('a');
+      a.href = href;
+      a.download = name + ext;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(href); }, 10000);
+    };
+    // a server that does not let this page read the picture: it opens in a tab to save from there
+    x.onerror = function () { window.open(url, '_blank', 'noopener'); };
+    x.send();
+  }
+
+  // Make it the preview: the console fetches the picture and keeps it next to the file.
+  function liSetPreview() {
+    var f = liFor, n = f ? f.pick : null;
+    if (!f || n === null || n < 0) return;
+    $('li-setprev').disabled = true;
+    text($('li-err'), '');
+    req('POST', infoUrl(f, 'preview'), { image: n }, function (code, data) {
+      $('li-setprev').disabled = false;
+      if (code === 200 && data) {
+        if (f.model) { mergeModelInfo(f.l, data); drawModels(); }
+        else { mergeLoraInfo(f.l, data); drawLoraList(); drawLoraPicker(); }
+        if (liFor === f) drawInfo(f, data);
+        toast('Picture ' + (n + 1) + ' is the preview of ' + f.title + ' now.');
+        return;
+      }
+      var msg = code === 502 ? 'The console could not fetch the picture. Try again later.' : errText(code, data, 'Could not set the preview');
+      if (liFor === f) text($('li-err'), msg); else toast(msg, 6000);
+    }, 60000);
   }
 
   function closeLoraInfo() {
@@ -231,6 +397,7 @@
   function saveLoraInfo() {
     var f = liFor;
     if (!f) return;
+    if (f.model) { saveModelInfo(f); return; }
     var w = trim($('li-weight').value), wn = w === '' ? 0 : Number(w);
     if (isNaN(wn) || wn < -100 || wn > 100) { text($('li-err'), 'The strength is a number from -100 to 100, or empty.'); return; }
     text($('li-err'), '');
@@ -263,7 +430,63 @@
     }, 15000);
   }
 
+  // A model's notes.
+  function saveModelInfo(f) {
+    text($('li-err'), '');
+    $('li-save').disabled = true;
+    req('POST', infoUrl(f, 'info'), { notes: $('li-notes').value }, function (code, data) {
+      if (!liFor || liFor !== f) return;
+      $('li-save').disabled = false;
+      if (code !== 200 || !data) {
+        if (code === 404) { closeLoraInfo(); toast(f.title + ' is not on the console any more.', 5000); loadModels(null); return; }
+        text($('li-err'), errText(code, data, 'Could not save'));
+        return;
+      }
+      mergeModelInfo(f.l, data);
+      closeLoraInfo();
+      drawModels();
+      toast('Saved the notes of ' + f.title + '.');
+    }, 15000);
+  }
+
   // ---- look up online
+  // A model's file: done(kind) as lookupLora. Without a link to go by the console reads the whole file for
+  // its SHA-256 first, which takes a while for a model of many GB.
+  function lookupModel(m, done) {
+    var key = 'model:' + m.model_path;
+    loraBusy[key] = true;
+    drawModels();
+    req('POST', APP + '/models/lookup/' + encodePath(m.model_path), {}, function (code, data) {
+      delete loraBusy[key];
+      var kind;
+      if (code === 200 && data) { mergeModelInfo(m, data); kind = 'found'; }
+      else if (code === 404 && errCodeAny(data) === 'no_model') kind = 'gone';
+      else if (code === 404) { mergeModelInfo(m, { lookup: 'not_found', preview: m.preview, preview_nsfw_level: m.preview_nsfw_level }); kind = 'none'; }
+      else if (code === 502 || code === 0) kind = 'unreachable';
+      else kind = 'error';
+      drawModels();
+      done(kind, code, data);
+    }, 600000);
+  }
+
+  function lookupModelText(kind, title, code, data) {
+    if (kind === 'found') return 'Found ' + title + '.';
+    if (kind === 'none') return 'Civitai does not know ' + title + '. It may be a conversion (a GGUF) of a model that is there.';
+    if (kind === 'gone') return title + ' is not on the console any more.';
+    if (kind === 'unreachable') return 'The console cannot reach Civitai or Hugging Face. Try again later.';
+    return errText(code, data, 'The lookup failed');
+  }
+
+  // Look up online in a model's ⋯ menu.
+  function lookupModelOne(m, title) {
+    if (loraBusy['model:' + m.model_path]) return;
+    toast('Looking up ' + title + '…' + (m.info ? '' : ' Without a link the console reads the whole file first; that takes a while.'), 6000);
+    lookupModel(m, function (kind, code, data) {
+      toast(lookupModelText(kind, title, code, data), kind === 'found' ? 5000 : 8000);
+      if (kind === 'gone') loadModels(null);
+    });
+  }
+
   // done(kind): found, none (Civitai does not know it), gone, unreachable, error
   function lookupLora(l, done) {
     loraBusy[l.path] = true;
@@ -374,21 +597,25 @@
     tf.onblur = function () { if (liFor && trim(tf.value)) liAddTrig(true); };
     $('li-look').onclick = function () {
       var f = liFor;
-      if (!f || loraBusy[f.l.path]) return;
+      if (!f || loraBusy[busyKey(f)]) return;
       $('li-look').disabled = true;
       text($('li-look'), 'Looking up…');
-      text($('li-err'), '');
-      lookupLora(f.l, function (kind, code, data) {
-        if (liFor !== f) { toast(lookupText(kind, f.l, code, data), 6000); return; }
+      text($('li-err'), f.model && !(f.data && (f.data.source || f.data.civitai || f.data.hf))
+        ? 'Without a link the console reads the whole file first. That takes a while for a large model.' : '');
+      var after = function (kind, code, data) {
+        var msg = f.model ? lookupModelText(kind, f.title, code, data) : lookupText(kind, f.l, code, data);
+        if (liFor !== f) { toast(msg, 6000); return; }
         $('li-look').disabled = false;
         text($('li-look'), 'Look up online');
-        if (kind === 'found') {
-          drawLoraInfo(f.l, data);
-        } else {
-          text($('li-err'), lookupText(kind, f.l, code, data));
-        }
-      });
+        text($('li-err'), '');
+        if (kind === 'found') drawInfo(f, data);
+        else text($('li-err'), msg);
+      };
+      if (f.model) lookupModel(f.l, after); else lookupLora(f.l, after);
     };
+    $('li-use').onclick = function () { if (liFor && liFor.pick !== null && liFor.pick >= 0) useExample(liFor, liFor.pick); };
+    $('li-setprev').onclick = liSetPreview;
+    $('li-dl').onclick = liSave;
     $('lookall').onclick = lookupAll;
     $('lookstop').onclick = function () { if (look) { look.stop = true; drawLookBox(); } };
   }

@@ -254,7 +254,35 @@ int main() {
                   v.base == "flux" && v.files.size() == 2 && v.args.back() == "--vae-tiling",
               "a variant of a preset copies its arguments");
         check(ps5sd::model_file(v) == "dit.gguf", "a variant's model file is its base's diffusion model");
+        check(ps5sd::model_path(v, models.u8string()) == "flux/dit.gguf", "its path in the models folder");
         check(lib.find("portrait-fast", v, error) && ps5sd::model_file(v) == "ilu.safetensors", "a checkpoint's model file");
+        check(ps5sd::model_path(v, models.u8string()) == "ilu.safetensors", "a checkpoint's path");
+        {
+            ps5sd::ModelEntry outside;
+            outside.args = { "-m", "/elsewhere/x.gguf" };
+            check(ps5sd::model_path(outside, models.u8string()).empty(), "no path for a file outside the models folder");
+            ps5sd::ModelEntry none;
+            check(ps5sd::model_path(none, models.u8string()).empty(), "no path without a file");
+            // the list says where its info file and preview are
+            write(models / "ilu.preview.png", "png");
+            write(models / "ilu.json", R"({"ps5sd": {"lookup": "found", "preview_nsfw_level": 1}})");
+            bool       with_info = false, without = false;
+            const auto listed    = nlohmann::json::parse(ps5sd::models_json(lib, "", "", false));
+            for (const auto & m : listed["models"]) {
+                if (m["id"] == "portrait-fast") {
+                    with_info = m["model_path"] == "ilu.safetensors" && m["preview"] == true &&
+                                m["preview_nsfw_level"] == 1 && m["info"] == true && m["lookup"] == "found" &&
+                                !m.contains("trigger");
+                }
+                if (m["id"] == "flux") {
+                    without = m["model_path"] == "flux/dit.gguf" && !m.contains("preview") && !m.contains("info");
+                }
+            }
+            check(with_info, "json: model_path, preview, info, lookup");
+            check(without, "json: model_path, and no preview or info when there is none");
+            fs::remove(models / "ilu.preview.png");
+            fs::remove(models / "ilu.json");
+        }
         check(!lib.create_preset("", "flux", {}, id, error), "no name");
         check(!lib.create_preset("a\nb", "flux", {}, id, error), "a name of two lines");
         check(!lib.create_preset("x", "flux", { { "steps", "1 --evil" } }, id, error), "a default with a space");
