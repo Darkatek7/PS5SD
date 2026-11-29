@@ -3,6 +3,8 @@
   // the USB drives that are plugged in. The Settings card shows it, Get more and Downloads show the free
   // space, and the gallery copies files to a drive (POST /ps5sd/v1/app/gallery/copy, followed with GET).
   // Both routes are new: an older app answers 404 and every part of this stays hidden.
+  // A newer app adds models_on (the drive that holds the models and LoRAs) and drives (the drives they can move
+  // to): the free space of Get more and Downloads is then the one of that drive, and 22g-move-models.js moves them.
   var LOW_SPACE = 10e9;   // under this many bytes free the bar turns to a warning
   var stor = {
     ok: null,        // the route exists (null = not asked yet)
@@ -15,9 +17,32 @@
     usb: null        // the usb_copy setting: '' or a drive id; null when the server does not have it
   };
 
-  // The free bytes on the console, or -1 when not known.
+  // The drive entry with this id in drives, or null.
+  function storDrive(id) {
+    var list = stor.ok && stor.data && stor.data.drives ? stor.data.drives : [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  // Where the models and LoRAs are: 'the console' or the drive's id ('ext1'). An older app: the console.
+  function freeWhere() {
+    var m = stor.ok && stor.data ? stor.data.models_on : null;
+    return !m || m.drive === 'console' ? 'the console' : m.drive;
+  }
+
+  // The drive of the models is unplugged (a newer app tells it with there: false).
+  function storGone() {
+    var m = stor.ok && stor.data ? stor.data.models_on : null;
+    return !!m && m.there === false;
+  }
+
+  // The free bytes on the drive that holds the models and LoRAs, or -1 when not known (or not there).
+  // An older app has the console only.
   function storFree() {
-    var c = stor.ok && stor.data ? stor.data.console : null;
+    var d = stor.ok ? stor.data : null;
+    if (!d) return -1;
+    var c = d.console;
+    if (d.models_on && d.drives) c = d.models_on.there === false ? null : (storDrive(d.models_on.drive) || (d.models_on.drive === 'console' ? d.console : null));
     return c && typeof c.free === 'number' ? c.free : -1;
   }
 
@@ -53,12 +78,17 @@
 
   // The free space line in Get more and Downloads, and the warning on a catalog entry that does not fit.
   function drawFree() {
-    var free = storFree(), c = stor.ok && stor.data ? stor.data.console : null;
+    var free = storFree(), gone = storGone();
     var lines = document.getElementsByClassName('freeline');
     for (var i = 0; i < lines.length; i++) {
-      lines[i].style.display = free >= 0 ? 'block' : 'none';
+      lines[i].style.display = free >= 0 || gone ? 'block' : 'none';
+      if (gone) {
+        text(lines[i], 'The drive with the models and LoRAs (' + freeWhere() + ') is not there. Plug it in: downloads and uploads wait for it.');
+        lines[i].className = 'freeline low';
+        continue;
+      }
       if (free < 0) continue;
-      text(lines[i], 'Free on the console: ' + bytes(free) +
+      text(lines[i], 'Free on ' + freeWhere() + ': ' + bytes(free) +
         (free < LOW_SPACE ? '. That is little: delete a model you do not use before a large download.' : '.'));
       lines[i].className = 'freeline' + (free < LOW_SPACE ? ' low' : '');
     }
@@ -81,9 +111,10 @@
     drawFree();
     drawCopyLine();
     var d = stor.ok ? stor.data : null;
+    drawMoveParts();
     if (!d) return;
     // free only: the console tells no total (the app asks ftpsrv, which knows only what is free)
-    var free = storFree();
+    var free = d.console && typeof d.console.free === 'number' ? d.console.free : -1;
     text($('st-line'), free >= 0 ? bytes(free) + ' free on the console' + (free < LOW_SPACE ? ': that is little.' : '')
       : 'The free space is not known: no FTP server answers on the console.');
     $('st-line').className = 'stline' + (free >= 0 && free < LOW_SPACE ? ' low' : '');
@@ -230,6 +261,7 @@
 
   // Entering Settings or the gallery's selection: the space, the drives, and a copy that is already running.
   function enterStorage() {
+    moveCheck();
     loadStorage(function (d) {
       if (d && stor.ok) req('GET', APP + '/gallery/copy', null, function (code, data) { if (code === 200) setCopy(data); }, 8000);
     });

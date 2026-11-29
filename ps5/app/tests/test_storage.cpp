@@ -1,5 +1,5 @@
 // Host test for storage.hpp, usb_copy.hpp and pwa.hpp: the space rule, drive
-// ids, mount detection, folder sizes, the copy (names, skip rule, parameters),
+// ids, the drives for the models, mount detection, folder sizes, the copy (names, skip rule, parameters),
 // the settings field and the manifest.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 
+#include "model_move.hpp"  // compile check: both headers in one file
 #include "models.hpp"
 #include "pwa.hpp"
 #include "storage.hpp"
@@ -50,6 +51,11 @@ void test_space() {
               "Not enough space on the console: it needs 7.3 GB, 5.1 GB are free.",
           "the text: " + space_shortfall(7300000000ull, 5100000000ull));
     check(space_shortfall(100, 0).find("0.0 GB are free") != std::string::npos, "no room at all");
+    check(space_shortfall(7300000000ull, 5100000000ull, "/mnt/ext1/PS5SD/models/x.gguf")
+              .rfind("Not enough space on ext1: it needs 7.3 GB", 0) == 0,
+          "a file on extended storage names the drive");
+    check(space_shortfall(7300000000ull, 5100000000ull, "/data/PS5SD/models/x.gguf").rfind("Not enough space on the console", 0) == 0,
+          "a file under /data: the console");
 }
 
 void test_ids_and_mounts() {
@@ -210,6 +216,81 @@ void test_copy() {
     fs::remove_all(base);
 }
 
+void test_model_drives() {
+    check(storage_drive_ok("console") && storage_drive_ok("ext0") && storage_drive_ok("ext1") && storage_drive_ok("usb0") &&
+              storage_drive_ok("usb7"),
+          "drive ids");
+    for (const char * bad : { "", "ext2", "ext", "usb8", "USB0", "Console", "/mnt/ext1", "../ext1", "ext1/", "original_m2", "console " }) {
+        check(!storage_drive_ok(bad), std::string("not a drive: ") + bad);
+    }
+    check(drive_root("console") == "/data/PS5SD" && drive_root("ext1") == "/mnt/ext1/PS5SD" &&
+              drive_root("usb3") == "/mnt/usb3/PS5SD" && drive_root("ext0", "/m", "/d") == "/m/ext0/PS5SD" &&
+              drive_root("console", "/m", "/d") == "/d/PS5SD",
+          "drive roots");
+    check(drive_root("../x").empty() && drive_root("").empty(), "no root for a bad id");
+
+    const fs::path mnt = fs::temp_directory_path() / "ps5sd-test-drives";
+    fs::remove_all(mnt);
+    for (const char * id : { "ext0", "ext1", "usb0", "usb1", "original_m2" }) {
+        fs::create_directories(mnt / id);
+    }
+    check(drive_there(mnt.string(), "console"), "the console is always there");
+    check(!drive_there(mnt.string(), "ext0") && !drive_there(mnt.string(), "ext1") && !drive_there(mnt.string(), "usb0"),
+          "empty mount points are no drives");
+    check(!drive_there(mnt.string(), "original_m2") && !drive_there(mnt.string(), "nope") && !drive_there((mnt / "x").string(), "ext1"),
+          "other names, no /mnt");
+    const auto drives = storage_drives(mnt.string(), "/data");
+    check(drives.size() == 1 && drives[0].id == "console" && drives[0].kind == "console" && drives[0].path == "/data" &&
+              drives[0].free_bytes == -1,
+          "only the console when nothing is mounted");
+    // /proc lies on another device than /: a mounted file system for dir_is_mounted
+    if (fs::is_directory("/proc") && fs::is_directory("/")) {
+        check(dir_is_mounted("/proc", "/"), "/proc is a mount");
+        check(!dir_is_mounted("/proc", "/proc") && !dir_is_mounted("/nowhere", "/"), "same device, no folder");
+    }
+    fs::remove_all(mnt);
+
+    const fs::path dir  = fs::temp_directory_path() / "ps5sd-test-models-drive";
+    const std::string f = (dir / "storage.txt").string();
+    fs::remove_all(dir);
+    check(read_models_drive(f) == "console", "no file: console");
+    check(write_models_drive(f, "ext1") && read_models_drive(f) == "ext1" && read(f) == "ext1\n", "written");
+    check(!fs::exists(f + ".tmp"), "no temporary file left");
+    check(write_models_drive(f, "usb2") && read_models_drive(f) == "usb2", "written again");
+    check(!write_models_drive(f, "/mnt/ext1") && !write_models_drive(f, "") && read_models_drive(f) == "usb2",
+          "a bad id leaves the file as it is");
+    write(f, "  ext0 \r\n");
+    check(read_models_drive(f) == "ext0", "blanks and CRLF are cut");
+    write(f, "ext1\nsecond line\n");
+    check(read_models_drive(f) == "ext1", "the first line");
+    for (const char * bad : { "", "\n", "ext7\n", "hello", "../ext1", "EXT1" }) {
+        write(f, bad);
+        check(read_models_drive(f) == "console", std::string("not an id: ") + bad);
+    }
+    fs::remove_all(dir);
+
+    // the answer of GET storage
+    StorageInfo s;
+    auto        j = nlohmann::json::parse(storage_json(s));
+    check(j["models_on"]["drive"] == "console" && j["models_on"]["path"] == "/data/PS5SD" && j["models_on"]["there"] == true &&
+              j["drives"].is_array() && j["drives"].empty(),
+          "defaults: " + storage_json(s));
+    s.models_drive = "ext1";
+    s.models_path  = "/mnt/ext1/PS5SD";
+    s.models_there = false;
+    s.drives.push_back({ "console", "console", "/data", 7 });
+    s.drives.push_back({ "ext1", "extended", "/mnt/ext1", -1 });
+    s.drives.push_back({ "usb0", "usb", "/mnt/usb0", 0 });
+    j = nlohmann::json::parse(storage_json(s));
+    check(j["models_on"] == nlohmann::json({ { "drive", "ext1" }, { "path", "/mnt/ext1/PS5SD" }, { "there", false } }),
+          "models_on");
+    check(j["drives"].size() == 3 && j["drives"][0]["id"] == "console" && j["drives"][0]["kind"] == "console" &&
+              j["drives"][0]["path"] == "/data" && j["drives"][0]["free"] == 7 && j["drives"][1]["kind"] == "extended" &&
+              j["drives"][1]["free"].is_null() && j["drives"][2]["kind"] == "usb" && j["drives"][2]["free"] == 0,
+          "drives; free not known is null");
+    check(j["console"]["path"] == "/data" && j["used"]["models"] == 0 && j["usb"].is_array(), "the old fields stay");
+}
+
 void test_settings_and_manifest() {
     AppSettings s;
     std::string error;
@@ -244,6 +325,7 @@ int main() {
     test_space();
     test_ids_and_mounts();
     test_sizes_and_json();
+    test_model_drives();
     test_request();
     test_copy();
     test_settings_and_manifest();

@@ -84,6 +84,7 @@
 #include "pwa.hpp"
 #include "storage.hpp"
 #include "usb_copy.hpp"
+#include "model_move.hpp"
 #include <filesystem>
 #include <system_error>
 #include "lora_info.hpp"
@@ -165,6 +166,8 @@ void sd_server_set_model_state(const char * json);
 // (into each saved PNG); "" for none.
 void sd_server_set_preset_extras(int clip_skip, const char * prompt_starter, const char * negative_starter,
                                  const char * preset_name);
+// patches/sdcpp/0091 (main.cpp): the jobs queued or generating; a move of the models waits for none.
+int sd_server_jobs_pending(void);
 }
 
 namespace {
@@ -182,10 +185,9 @@ constexpr const char * kSettings = "/data/PS5SD/settings.json";  // GET/POST set
 constexpr const char * kApiKey  = "/data/PS5SD/api-key.txt";  // the API key, one line; no file: no key
 constexpr const char * kDocs    = "/app0/docs";  // the Help tab's docs (scripts/build-app.sh)
 constexpr const char * kOutputs = "/data/PS5SD/outputs";
-constexpr const char * kLoras   = "/data/PS5SD/loras";
 constexpr const char * kEmbeddings = "/data/PS5SD/embeddings";
 constexpr const char * kUpscalers = "/data/PS5SD/upscalers";  // ESRGAN models: hires fix and the Upscale button
-constexpr const char * kModels  = "/data/PS5SD/models";
+constexpr const char * kStorage = "/data/PS5SD/storage.txt";  // the drive that holds models and LoRAs (model_move.hpp)
 constexpr const char * kPresets = "/data/PS5SD/presets";
 constexpr const char * kTags    = "/data/PS5SD/tags";  // tag files for the prompt's completion
 constexpr const char * kPrompts = "/data/PS5SD/prompts.json";  // the web UI's prompt history
@@ -201,7 +203,36 @@ constexpr int          kSwitchWaitSeconds = 600;  // how long a client that aske
 AppStatus g_status;
 ConsoleStats g_console;  // the temperature, power, fan and load (console_stats.hpp)
 
-const ModelLibrary g_library{ kModels, kPresets };
+// Where the models and the LoRAs are: <root>/models and <root>/loras, the root /data/PS5SD or
+// /mnt/<drive>/PS5SD after a move (storage.txt, model_move.hpp). Read at the start and changed only by
+// a move, while the server has no model loaded. g_models_there is false while that drive is not
+// mounted: the library is empty then, and nothing is written there.
+std::mutex        g_root_mutex;
+std::string       g_models_drive = "console";
+std::string       g_models_dir   = "/data/PS5SD/models";
+std::string       g_loras_dir    = "/data/PS5SD/loras";
+std::atomic<bool> g_models_there{ true };
+
+std::string models_dir() {
+    std::lock_guard<std::mutex> lock(g_root_mutex);
+    return g_models_dir;
+}
+
+std::string loras_dir() {
+    std::lock_guard<std::mutex> lock(g_root_mutex);
+    return g_loras_dir;
+}
+
+std::string models_drive() {
+    std::lock_guard<std::mutex> lock(g_root_mutex);
+    return g_models_drive;
+}
+
+// The model library as it is now (a copy: a move may change the root meanwhile).
+ModelLibrary library() {
+    return ModelLibrary{ models_dir(), kPresets };
+}
+
 // The names and tags of the gallery's files (gallery_labels.hpp).
 GalleryLabels g_labels{ kOutputs };
 // The last 50 prompts of the web UI (prompt_history.hpp).
@@ -241,8 +272,10 @@ std::string storage_info_json() {
     } else {
         std::printf("ps5sd: storage: no free space from ftpsrv: %s\n", error.c_str());
     }
-    s.models    = cache.get("models", now, [] { return dir_bytes(kModels); });
-    s.loras     = cache.get("loras", now, [] { return dir_bytes(kLoras); });
+    // by path: after a move the folders are others
+    const std::string models = models_dir(), loras = loras_dir();
+    s.models    = cache.get("models:" + models, now, [&] { return dir_bytes(models); });
+    s.loras     = cache.get("loras:" + loras, now, [&] { return dir_bytes(loras); });
     s.gallery   = cache.get("gallery", now, [] { return dir_bytes(kOutputs); });
     s.upscalers = cache.get("upscalers", now, [] { return dir_bytes(kUpscalers); });
     s.usb       = usb_drives("/mnt");
@@ -251,8 +284,44 @@ std::string storage_info_json() {
             d.free_bytes = static_cast<int64_t>(free_bytes);
         }
     }
+    // every place models and LoRAs can be: the console, extended storage and USB drives
+    s.drives = storage_drives("/mnt", s.console_path);
+    for (StorageDrive & d : s.drives) {
+        if (d.id == "console") {
+            d.free_bytes = s.console_free;
+        } else if (s.console_free >= 0 && ftp_free_space(d.path, free_bytes, error)) {
+            d.free_bytes = static_cast<int64_t>(free_bytes);
+        }
+    }
+    s.models_drive = models_drive();
+    s.models_path  = drive_root(s.models_drive);
+    s.models_there = drive_there("/mnt", s.models_drive);
+    if (s.models_there != g_models_there.exchange(s.models_there)) {
+        // the drive came or went: the download queue goes on or waits
+        std::printf("ps5sd: the drive %s %s\n", s.models_drive.c_str(), s.models_there ? "is there again" : "is gone");
+        downloader_set_roots(models_dir(), loras_dir(), s.models_there);  // as they are now: a move may have switched them
+    }
     return storage_json(s);
 }
+
+// ---- Models and LoRAs on another drive (model_move.hpp) ----------------------------------
+
+// Sets where models and LoRAs are, for the routes, the library and the downloader.
+void set_storage_root(const std::string & drive) {
+    const std::string root  = drive_root(drive);
+    const bool        there = drive_there("/mnt", drive);
+    {
+        std::lock_guard<std::mutex> lock(g_root_mutex);
+        g_models_drive = drive;
+        g_models_dir   = root + "/models";
+        g_loras_dir    = root + "/loras";
+    }
+    g_models_there = there;
+    downloader_set_roots(root + "/models", root + "/loras", there);
+}
+
+// The worker loads no model while this is set: a move of the models runs.
+std::atomic<bool> g_hold_standby{ false };
 
 // GET icon.png: the title's icon, as the title carries it.
 constexpr const char * kIcon = "/app0/sce_sys/icon0.png";
@@ -440,6 +509,8 @@ void test_stall_once() {
     std::printf("ps5sd: test stall over\n");
 }
 
+void stop_model_move();  // below, with the mover
+
 void quit_if_asked() {
     using clock = std::chrono::steady_clock;
     static clock::time_point asked;
@@ -454,6 +525,8 @@ void quit_if_asked() {
         // carry on at the next start; the quit does not wait for them.
         downloader_stop();
         gallery_copier().request_stop();
+        // A move of the models stops while it copies: nothing is switched, and the next one goes on.
+        stop_model_move();
         if (g_server_started && !g_server_done) {
             set_phase("Stopping the server");
             sd_server_terminate();
@@ -748,7 +821,7 @@ void generate_once() {
         options.model = model[0];
         ModelEntry  entry;
         std::string ignored;
-        if (g_library.find(model[0], entry, ignored)) {
+        if (library().find(model[0], entry, ignored)) {
             for (size_t i = 0; i + 1 < entry.args.size(); i++) {
                 if (entry.args[i] == "-m" || entry.args[i] == "--model") {
                     options.model = entry.args[i + 1];
@@ -848,7 +921,7 @@ bool server_plan(ServerPlan & plan, std::string & error) {
     std::vector<std::string> model_args;
     if (!active.empty()) {
         ModelEntry entry;
-        if (!g_library.find(active[0], entry, error)) {
+        if (!library().find(active[0], entry, error)) {
             error = "model.txt: " + error;
             return false;
         }
@@ -914,7 +987,7 @@ bool server_plan(ServerPlan & plan, std::string & error) {
     // on the console stat("") fails with EINVAL, not ENOENT, which libc++
     // throws on.
     if (!names({ "--lora-model-dir" })) {
-        args.insert(args.end(), { "--lora-model-dir", kLoras });
+        args.insert(args.end(), { "--lora-model-dir", loras_dir() });
     }
     // The text encoder's result for the last prompt only (sd.cpp keeps 4): the
     // same prompt with a new seed still skips the encoder. Each entry is CPU heap,
@@ -1020,7 +1093,7 @@ bool load_plan(const ServerPlan & plan, bool standby) {
     // server-args.txt names the model itself).
     ModelEntry  entry;
     std::string ignored;
-    if (!standby && !plan.id.empty() && g_library.find(plan.id, entry, ignored)) {
+    if (!standby && !plan.id.empty() && library().find(plan.id, entry, ignored)) {
         apply_preset_settings(&entry);
     } else {
         apply_preset_settings(nullptr);
@@ -1089,11 +1162,14 @@ void run_server() {
     while (!g_quit_requested && !g_server_done) {
         std::string error;
         ServerPlan  plan;
-        const bool  standby = force_standby || !server_plan(plan, error);
+        const bool  moving  = g_hold_standby;
+        const bool  standby = force_standby || moving || !server_plan(plan, error);
         if (standby) {
             // No model yet (a fresh install), or model.txt names one that is
             // gone or does not load: the web UI without one, to fetch or pick one.
-            std::printf("ps5sd: %s; standby without a model\n", force_standby ? "the model did not load" : error.c_str());
+            // While the models move to another drive, none is loaded either.
+            std::printf("ps5sd: %s; standby without a model\n",
+                        moving ? "the models are moving" : force_standby ? "the model did not load" : error.c_str());
             plan = standby_plan();
         }
         force_standby = false;
@@ -1102,7 +1178,9 @@ void run_server() {
         if (g_quit_requested || g_server_done) {
             break;
         }
-        if (ok && standby) {
+        if (ok && standby && moving) {
+            set_phase("Moving the models", "No images until they are moved");
+        } else if (ok && standby) {
             set_phase("No model loaded", "Web UI on port " + port + ": download or pick one under Models");
             notify_outcome(("PS5SD: no model loaded; web UI on port " + port + ", tab Models").c_str());
         } else if (ok) {
@@ -1128,7 +1206,7 @@ void run_server() {
                     why.erase(0, prefix.size());
                 }
                 why = load_reason(why);
-                if (why.empty() && g_library.find(plan.id, entry, ignored)) {
+                if (why.empty() && library().find(plan.id, entry, ignored)) {
                     why = part_reason(entry);
                     if (why.empty()) {
                         // a format that runs otherwise (FP8, turned into BF16 as it runs) may be why
@@ -1264,13 +1342,221 @@ void start_thread(std::function<void()> & fn) {
     pthread_attr_destroy(&attr);
 }
 
+// ---- The move of the models and LoRAs to another drive (model_move.hpp) -------------------
+
+// Whether a model was loaded when the move began: only then is it loaded again afterwards.
+std::atomic<bool> g_move_reload{ false };
+
+// Asks the worker for a load: of model.txt's model, or of none while g_hold_standby is set.
+void ask_reload() {
+    {
+        std::lock_guard<std::mutex> lock(g_switch_mutex);
+        g_switching      = true;
+        g_switch_pending = true;
+    }
+    g_switch_cv.notify_all();
+    publish_model_state();
+}
+
+// Unloads the model for the move and waits until the server has none. A job that runs ends first
+// (a load waits for it); the move starts only when none is queued (sd_server_jobs_pending).
+bool move_enter_standby(std::string & error) {
+    g_move_reload  = !loaded_id().empty();
+    g_hold_standby = true;
+    if (g_standby && !g_switching && !g_switch_pending) {
+        return true;
+    }
+    ask_reload();
+    bool ended;
+    {
+        std::unique_lock<std::mutex> lock(g_switch_mutex);
+        ended = g_switch_cv.wait_for(lock, std::chrono::seconds(kSwitchWaitSeconds), [] {
+            return (!g_switching && !g_switch_pending) || g_quit_requested || g_server_done;
+        });
+    }
+    if (g_quit_requested || g_server_done) {
+        error = "the app is stopping";
+        return false;
+    }
+    if (!ended || !g_standby) {
+        error = "the model was not unloaded after " + std::to_string(kSwitchWaitSeconds / 60) + " minutes";
+        return false;
+    }
+    return true;
+}
+
+// After the move, done or not: the model that was loaded comes back, from where the files are now.
+void move_leave_standby() {
+    g_hold_standby = false;
+    if (g_quit_requested || g_server_done) {
+        publish_model_state();
+    } else if (g_move_reload) {
+        ask_reload();
+    } else {
+        set_phase("No model loaded", "Web UI on port " + std::to_string(g_server_port.load()) +
+                                         ": download or pick one under Models");
+        publish_model_state();
+    }
+}
+
+// The title's own writes drop to about 2 MB/s after 1.5 GB, on extended storage as on /data; ftpsrv
+// wrote 6 GB to the M.2 at 307 MB/s (docs/CONSOLE.md). PS5SD_MOVE_FTP=0 in env.txt: the title's own, to measure.
+std::unique_ptr<MoveSink> make_move_sink(std::string & error) {
+    if (const char * v = std::getenv("PS5SD_MOVE_FTP"); v != nullptr && std::atoi(v) == 0) {
+        return std::make_unique<LocalMoveSink>();
+    }
+    auto ftp = std::make_unique<FtpMoveSink>();
+    if (!ftp->open(error)) {
+        error = "no FTP server answers on the console (" + error + ")";
+        return nullptr;
+    }
+    return ftp;
+}
+
+// All files are on the new drive (the mover made its folders): storage.txt names it, and the routes,
+// the library and the downloader use its folders from now on.
+bool move_commit(const std::string & to, std::string & error) {
+    const std::string root = drive_root(to);
+    if (!write_models_drive(kStorage, to)) {
+        error = "could not write " + std::string(kStorage);
+        return false;
+    }
+    set_storage_root(to);
+    std::printf("ps5sd: models and LoRAs are on %s now (%s)\n", to.c_str(), root.c_str());
+    return true;
+}
+
+// The TV's phase and the log, at each step of a move.
+void on_move_state(const MoveState & st) {
+    if (st.state == "preparing") {
+        set_phase("Moving the models", "Unloading the model, checking the space on " + st.to);
+    } else if (st.state == "copying") {
+        set_phase("Moving the models",
+                  gigabytes_text(st.bytes_done) + " of " + gigabytes_text(st.bytes_total) + " to " + st.to);
+    } else if (st.state == "deleting") {
+        set_phase("Moving the models", "Deleting the old copies on " + st.from);
+    } else if (st.state == "done" || st.state == "failed" || st.state == "cancelled") {
+        std::printf("ps5sd: move of the models from %s to %s %s after %.0f s: %llu of %llu files, %s copied%s%s\n",
+                    st.from.c_str(), st.to.c_str(), st.state.c_str(), st.seconds, (unsigned long long) st.files_done,
+                    (unsigned long long) st.files_total, gigabytes_text(st.bytes_done).c_str(),
+                    st.error.empty() ? "" : "; ", (st.error + st.warning).c_str());
+        notify_outcome(st.state == "done"        ? ("PS5SD: the models are on " + st.to + " now").c_str()
+                       : st.state == "cancelled" ? "PS5SD: the move of the models was cancelled"
+                                                 : "PS5SD: the move of the models failed, see the web UI");
+    }
+}
+
+// The one mover, made on first use and never destroyed (as the gallery copier).
+ModelMover & mover() {
+    static ModelMover * m = [] {
+        MoveHooks h;
+        h.enter_standby = move_enter_standby;
+        h.leave_standby = move_leave_standby;
+        h.commit        = move_commit;
+        h.free_space    = [](const std::string & path, uint64_t & free_bytes, std::string & error) {
+            return ftp_free_space(path, free_bytes, error);
+        };
+        h.make_sink = make_move_sink;
+        h.on_state  = on_move_state;
+        return new ModelMover(h);
+    }();
+    return *m;
+}
+
+void stop_model_move() {
+    mover().cancel();  // ignored when none runs, and once the old copies are being deleted
+}
+
+// POST storage/move {"to": "<drive>"}: the HTTP status, the state (or the error) in out.
+int start_move(const std::string & body, std::string & out) {
+    const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+    if (!j.is_object() || !j.contains("to") || !j["to"].is_string()) {
+        out = error_json("the body must be {\"to\": \"<drive>\"}: console, ext0, ext1 or usb0 to usb7", "invalid_request");
+        return 400;
+    }
+    const std::string to = j["to"].get<std::string>(), from = models_drive();
+    if (!storage_drive_ok(to)) {
+        out = error_json("no such drive: " + to + "; it is console, ext0, ext1 or usb0 to usb7", "invalid_request");
+        return 400;
+    }
+    if (to == from) {
+        out = error_json("the models and LoRAs are on " + to + " already", "invalid_request");
+        return 400;
+    }
+    if (!drive_there("/mnt", to)) {
+        out = error_json("nothing is mounted at /mnt/" + to, "invalid_request");
+        return 400;
+    }
+    // from may be gone (unplugged): nothing is copied then, and the folders of to are used from now on
+    if (g_quit_requested) {
+        out = error_json("the app is stopping", "stopping");
+        return 409;
+    }
+    if (mover().running()) {
+        out = error_json("a move of the models runs already", "conflict");
+        return 409;
+    }
+    if (g_switching || g_switch_pending) {
+        out = error_json("the server is switching the model; move the models when it is done", "switching");
+        return 409;
+    }
+    if (const int jobs = sd_server_jobs_pending(); jobs > 0) {
+        out = error_json(std::to_string(jobs) + (jobs == 1 ? " image job is" : " image jobs are") +
+                             " queued or running; move the models when they are done, or cancel them",
+                         "conflict");
+        return 409;
+    }
+    if (downloader_busy()) {
+        out = error_json("a download is queued or running; move the models when it is done, or cancel it", "conflict");
+        return 409;
+    }
+    MoveRoots roots;
+    roots.from          = { drive_root(from) + "/models", drive_root(from) + "/loras" };
+    roots.to            = { drive_root(to) + "/models", drive_root(to) + "/loras" };
+    roots.to_drive_path = to == "console" ? "/data" : "/mnt/" + to;
+    std::string error;
+    if (!mover().start(from, to, roots, error)) {
+        out = error_json(error, "conflict");
+        return 409;
+    }
+    std::printf("ps5sd: move of the models from %s to %s asked for\n", from.c_str(), to.c_str());
+    out = move_state_json(mover().state());
+    return 202;
+}
+
+// Why a request may not run now because of where the models are, "" when it may. While they move,
+// nothing writes into their folders or loads a model (ask_switch says so itself); while the drive
+// that holds them is not there, nothing is written to its empty mount point.
+std::string storage_refusal(const std::string & m, const std::string & p) {
+    if (m == "GET" || p == "storage/move") {
+        return "";
+    }
+    const bool files    = p.rfind("models", 0) == 0 || p.rfind("loras", 0) == 0 || p.rfind("uploads/models/", 0) == 0 ||
+                       p.rfind("uploads/loras/", 0) == 0;
+    const bool download = m == "POST" && (p == "downloads" || (p.rfind("downloads/", 0) == 0 && p.size() > 16 &&
+                                                                 p.compare(p.size() - 6, 6, "/retry") == 0));
+    if (!files && !download) {
+        return "";
+    }
+    if (mover().running()) {
+        const MoveState st = mover().state();
+        return "the models and LoRAs are being moved to " + st.to + "; try again when the move is done";
+    }
+    const std::string drive = models_drive();
+    if (!drive_there("/mnt", drive)) {
+        return "the drive " + drive + " that holds the models and LoRAs is not there; plug it in, or move them to "
+               "another drive under Settings, Storage (with the drive gone, that only switches to its folders)";
+    }
+    return "";
+}
+
 // Makes the library entry `id` the active model and has the server started
 // again with it, once the request that asks has been answered (models/active,
 // and A1111's options). The HTTP status; the body in out.
 int ask_switch(const std::string & id, std::string & out) {
     ModelEntry  entry;
     std::string error;
-    if (!g_library.find(id, entry, error)) {
+    if (!library().find(id, entry, error)) {
         out = error_json(error, "model_not_found");
         return 404;
     }
@@ -1294,6 +1580,10 @@ int ask_switch(const std::string & id, std::string & out) {
         out = error_json("the app is stopping", "stopping");
         return 409;
     }
+    if (mover().running()) {
+        out = error_json("the models and LoRAs are being moved to another drive; switch when the move is done", "conflict");
+        return 409;
+    }
     if (g_switching) {
         out = error_json("the server is switching the model; wait until GET /ps5sd/v1/app/models says it is done",
                          "switching");
@@ -1301,7 +1591,7 @@ int ask_switch(const std::string & id, std::string & out) {
     }
     set_load_error("", "");  // a new try: the last failure is old news
     if (entry.id == loaded_id()) {
-        out = models_json(g_library, entry.id, entry.id, false);
+        out = models_json(library(), entry.id, entry.id, false);
         return 200;
     }
     // A preset with the same model arguments as the loaded one: the server has
@@ -1311,7 +1601,7 @@ int ask_switch(const std::string & id, std::string & out) {
         ModelEntry  loaded;
         std::string ignored;
         const std::string current = loaded_id();
-        if (!current.empty() && !g_standby && g_library.find(current, loaded, ignored) && loaded.args == entry.args) {
+        if (!current.empty() && !g_standby && library().find(current, loaded, ignored) && loaded.args == entry.args) {
             if (!write_active_model(entry.id)) {
                 out = error_json("could not write /data/PS5SD/model.txt");
                 return 500;
@@ -1325,7 +1615,7 @@ int ask_switch(const std::string & id, std::string & out) {
             g_status.set_model(entry.name);
             std::printf("ps5sd: %s uses the loaded model; no restart\n", entry.id.c_str());
             publish_model_state();
-            out = models_json(g_library, entry.id, entry.id, false);
+            out = models_json(library(), entry.id, entry.id, false);
             return 200;
         }
     }
@@ -1341,7 +1631,7 @@ int ask_switch(const std::string & id, std::string & out) {
     }
     g_switch_cv.notify_all();
     publish_model_state();
-    out              = models_json(g_library, entry.id, loaded_id(), true);
+    out              = models_json(library(), entry.id, loaded_id(), true);
     return 202;
 }
 
@@ -1407,7 +1697,7 @@ std::string current_checkpoint() {
     if (active.empty()) {
         return {};
     }
-    return g_library.find(active[0], entry, ignored) ? entry.id : active[0];
+    return library().find(active[0], entry, ignored) ? entry.id : active[0];
 }
 
 // The size of a regular file, 0 when there is none.
@@ -1418,7 +1708,7 @@ uint64_t regular_file_bytes(const std::string & path) {
 
 // Why a run with these LoRAs does not start on the loaded model, "" when it may (lora_memory_check in
 // mem_fit.hpp). The server hands over the LoRAs' paths as sd.cpp resolved them (resolved); the fit request
-// names files in kLoras as the web UI lists them, which may not leave that folder. LoRAs that sd.cpp merges
+// names files in loras_dir() as the web UI lists them, which may not leave that folder. LoRAs that sd.cpp merges
 // into the weights take no memory of their own. A size that cannot be read counts as 0; the run's check logs it.
 std::string lora_memory_refusal(const std::vector<std::string> & loras, bool resolved) {
     if (loras.empty()) {
@@ -1427,12 +1717,12 @@ std::string lora_memory_refusal(const std::vector<std::string> & loras, bool res
     const std::string id = loaded_id();
     ModelEntry        entry;
     std::string       ignored;
-    if (id.empty() || !g_library.find(id, entry, ignored)) {
+    if (id.empty() || !library().find(id, entry, ignored)) {
         return "";
     }
     std::vector<std::string> files;
     for (const std::string & l : loras) {
-        files.push_back(resolved ? l : lora_path_in(kLoras, l));
+        files.push_back(resolved ? l : lora_path_in(loras_dir(), l));
     }
     std::vector<std::string> unreadable;
     const std::string        why = lora_memory_check(entry.args, files, (uint64_t) sceKernelGetDirectMemorySize(),
@@ -1709,9 +1999,13 @@ extern "C" int sd_app_upload(const char * path, uint64_t length, sd_app_reader r
     }
     std::string out;
     int         status;
+    const std::string why = storage_refusal("POST", p);
     if (g_quit_requested) {
         out    = error_json("the app is stopping", "stopping");
         status = 503;
+    } else if (!why.empty()) {
+        out    = error_json(why, "conflict");
+        status = 409;
     } else {
         const UploadReader reader = [&](const std::function<bool(const char *, size_t)> & sink) {
             struct Ctx {
@@ -1724,7 +2018,7 @@ extern "C" int sd_app_upload(const char * path, uint64_t length, sd_app_reader r
                        },
                        &ctx) != 0;
         };
-        status = upload_file(UploadDirs{ kModels, kLoras, kEmbeddings, kPresets, kUpscalers, kTags }, p.substr(8), length, reader,
+        status = upload_file(UploadDirs{ models_dir(), loras_dir(), kEmbeddings, kPresets, kUpscalers, kTags }, p.substr(8), length, reader,
                              out);
     }
     *out_body = static_cast<char *>(std::malloc(out.size()));
@@ -1932,7 +2226,7 @@ static int prompts_expand_route(const std::string & m, const std::string & p, co
         seed = (static_cast<uint64_t>(rd()) << 32) ^ rd();
     }
     std::string error;
-    const auto  triggers_of = [](const std::string & file) { return sidecar_triggers(read_sidecar(std::string(kLoras) + "/" + file)); };
+    const auto  triggers_of = [](const std::string & file) { return sidecar_triggers(read_sidecar(std::string(loras_dir()) + "/" + file)); };
     LoraSource  source;
     const bool  has_lora = j.contains("lora");
     if (!collect_lora_job(has_lora ? j["lora"] : nlohmann::json(), has_lora, prompt, triggers_of, source, error)) {
@@ -1941,7 +2235,7 @@ static int prompts_expand_route(const std::string & m, const std::string & p, co
     // every installed LoRA, for __lora:NAME__ (read when a prompt needs it)
     source.installed = [triggers_of]() {
         std::vector<LoraEntry> all;
-        const nlohmann::json   list = nlohmann::json::parse(loras_json(kLoras), nullptr, false);
+        const nlohmann::json   list = nlohmann::json::parse(loras_json(loras_dir()), nullptr, false);
         if (list.is_object() && list.contains("loras") && list["loras"].is_array()) {
             for (const auto & l : list["loras"]) {
                 if (l.is_object() && l.contains("path") && l["path"].is_string()) {
@@ -1995,7 +2289,13 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
     const char *      ctype = "application/json";
     // The downloader's routes (downloader.hpp: catalog, downloads, hf/search);
     // it catches its own errors.
-    int status = downloader_route(m, p, body != nullptr ? std::string(body, body_len) : std::string(), out);
+    int status = 0;
+    if (const std::string why = storage_refusal(m, p); !why.empty()) {
+        out    = error_json(why, "conflict");
+        status = 409;
+    } else {
+        status = downloader_route(m, p, body != nullptr ? std::string(body, body_len) : std::string(), out);
+    }
     // The prompt collections and the expansion (written out so scripts/check-openapi.py sees the routes).
     if (status <= 0 && ((m == "GET" && p == "promptbooks") || (m == "POST" && p == "promptbooks") ||
                         (m == "POST" && p == "prompts/expand"))) {
@@ -2011,21 +2311,21 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
     if (status > 0) {
         // answered
     } else if (m == "GET" && p == "models/files") {
-        out    = model_files_json(kModels);
+        out    = model_files_json(models_dir());
         status = 200;
     } else if (m == "GET" && p.rfind("models/info/", 0) == 0) {
-        status = model_info_get(kModels, p.substr(12), catalog_source(p.substr(12), kModels), out);
+        status = model_info_get(models_dir(), p.substr(12), catalog_source(p.substr(12), models_dir()), out);
     } else if (m == "POST" && p.rfind("models/info/", 0) == 0) {
-        status = model_info_post(kModels, p.substr(12), catalog_source(p.substr(12), kModels),
+        status = model_info_post(models_dir(), p.substr(12), catalog_source(p.substr(12), models_dir()),
                                  body != nullptr ? std::string(body, body_len) : std::string(), out);
     } else if (m == "GET" && p.rfind("models/preview/", 0) == 0) {
         std::string type;
-        status = model_preview_get(kModels, p.substr(15), out, type);
+        status = model_preview_get(models_dir(), p.substr(15), out, type);
         ctype  = status == 200 ? (type == "image/png" ? "image/png" : type == "image/webp" ? "image/webp" : "image/jpeg")
                                : "application/json";
     } else if (m == "GET" && p == "models") {
         const auto active = read_lines(kModel);
-        out    = models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching);
+        out    = models_json(library(), active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching);
         status = 200;
     } else if (m == "POST" && p == "models/active") {
         const std::string id = id_from_json(std::string(body, body_len));
@@ -2037,6 +2337,15 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         }
     } else if (m == "GET" && p == "storage") {
         out    = storage_info_json();
+        status = 200;
+    } else if (m == "GET" && p == "storage/move") {
+        out    = move_state_json(mover().state());
+        status = 200;
+    } else if (m == "POST" && p == "storage/move") {
+        status = start_move(body != nullptr ? std::string(body, body_len) : std::string(), out);
+    } else if (m == "DELETE" && p == "storage/move") {
+        mover().cancel();
+        out    = move_state_json(mover().state());
         status = 200;
     } else if (m == "GET" && p == "icon.png") {
         std::ifstream      in(kIcon, std::ios::binary);
@@ -2068,10 +2377,10 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         out    = info_json(PS5SD_VERSION, sd_version(), sd_commit());
         status = 200;
     } else if (m == "GET" && p == "compat/sd-models") {
-        out    = sd_models_json(g_library);
+        out    = sd_models_json(library());
         status = 200;
     } else if (m == "GET" && p == "compat/models") {
-        out    = openai_models_json(g_library);
+        out    = openai_models_json(library());
         status = 200;
     } else if (m == "GET" && p == "compat/options") {
         out    = options_json(current_checkpoint());
@@ -2081,7 +2390,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         // the other options do not apply here and are ignored. As A1111, this
         // answers once the model has loaded (wait_for_switch).
         const std::string checkpoint = checkpoint_from_options(std::string(body, body_len));
-        const std::string id         = checkpoint.empty() ? std::string() : checkpoint_id(g_library, checkpoint);
+        const std::string id         = checkpoint.empty() ? std::string() : checkpoint_id(library(), checkpoint);
         if (checkpoint.empty()) {
             out    = "{}";
             status = 200;
@@ -2097,7 +2406,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         // loaded one, as OpenAI clients send their own (dall-e-3, gpt-image-1).
         const nlohmann::json j    = nlohmann::json::parse(std::string(body, body_len), nullptr, false);
         const std::string    name = j.is_object() && j.contains("model") && j["model"].is_string() ? j["model"].get<std::string>() : "";
-        const std::string    id   = name.empty() ? std::string() : checkpoint_id(g_library, name);
+        const std::string    id   = name.empty() ? std::string() : checkpoint_id(library(), name);
         if (id.empty() || id == loaded_id()) {
             out    = "{}";
             status = 200;
@@ -2149,14 +2458,14 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         if (!j.contains("name") || !j["name"].is_string() || !j["text"].is_string()) {
             out    = error_json("the body must be {\"name\": \"...\", \"text\": \"<the preset file>\"}");
             status = 400;
-        } else if (!g_library.new_preset(j["name"].get<std::string>(), j["text"].get<std::string>(), id, error)) {
+        } else if (!library().new_preset(j["name"].get<std::string>(), j["text"].get<std::string>(), id, error)) {
             out    = error_json(error);
             status = 400;
         } else {
             std::printf("ps5sd: new preset %s\n", id.c_str());
             const auto     active = read_lines(kModel);
             nlohmann::json o      = nlohmann::json::parse(
-                models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching));
+                models_json(library(), active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching));
             o["id"] = id;
             out     = o.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             status  = 201;
@@ -2181,14 +2490,14 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         } else if (base.empty()) {
             out    = error_json("no model is loaded; name the model as base");
             status = 400;
-        } else if (!g_library.create_preset(j["name"].get<std::string>(), base, defaults, id, error)) {
+        } else if (!library().create_preset(j["name"].get<std::string>(), base, defaults, id, error)) {
             out    = error_json(error);
             status = error.rfind("no model", 0) == 0 ? 404 : 400;
         } else {
             std::printf("ps5sd: saved preset %s (base %s)\n", id.c_str(), base.c_str());
             const auto active = read_lines(kModel);
             nlohmann::json o  = nlohmann::json::parse(
-                models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching));
+                models_json(library(), active.empty() ? "" : active[0], loaded_id(), g_switching, g_standby && !g_switching));
             o["id"] = id;
             out     = o.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             status  = 201;
@@ -2198,7 +2507,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         std::string       error, text;
         const auto        active = read_lines(kModel);
         if (m == "GET") {
-            if (g_library.read_preset(id, text, error)) {
+            if (library().read_preset(id, text, error)) {
                 out    = nlohmann::json{ { "id", id }, { "text", text } }.dump(-1, ' ', false,
                                                                             nlohmann::json::error_handler_t::replace);
                 status = 200;
@@ -2218,41 +2527,41 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
                 for (const auto & kv : j["defaults"].items()) {
                     defaults.emplace_back(kv.key(), kv.value().is_string() ? kv.value().get<std::string>() : kv.value().dump());
                 }
-                if (!g_library.update_defaults(id, defaults, error)) {
+                if (!library().update_defaults(id, defaults, error)) {
                     out    = error_json(error);
                     status = error.rfind("no preset", 0) == 0 ? 404 : 400;
                 } else {
                     if (id == loaded_id()) {
                         ModelEntry  entry;
                         std::string ignored;
-                        if (g_library.find(id, entry, ignored)) {
+                        if (library().find(id, entry, ignored)) {
                             apply_preset_settings(&entry);
                         }
                     }
-                    out    = models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching,
+                    out    = models_json(library(), active.empty() ? "" : active[0], loaded_id(), g_switching,
                                          g_standby && !g_switching);
                     status = 200;
                 }
             } else if (!j.is_object() || !j.contains("text") || !j["text"].is_string()) {
                 out    = error_json("the body must be {\"text\": \"<the preset file>\"} or {\"defaults\": {...}}");
                 status = 400;
-            } else if (!g_library.write_preset(id, j["text"].get<std::string>(), error)) {
+            } else if (!library().write_preset(id, j["text"].get<std::string>(), error)) {
                 out    = error_json(error);
                 status = error.rfind("no preset", 0) == 0 ? 404 : 400;
             } else {
-                out    = models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching,
+                out    = models_json(library(), active.empty() ? "" : active[0], loaded_id(), g_switching,
                                      g_standby && !g_switching);
                 status = 200;
             }
         } else if ((!active.empty() && id == active[0]) || id == loaded_id()) {
             out    = error_json(id + " is in use; switch to another model or preset first", "in_use");
             status = 409;
-        } else if (!g_library.remove_variant(id, error)) {
+        } else if (!library().remove_variant(id, error)) {
             out    = error_json(error);
             status = error.rfind("no preset", 0) == 0 ? 404 : 409;
         } else {
             std::printf("ps5sd: deleted preset %s\n", id.c_str());
-            out    = models_json(g_library, active.empty() ? "" : active[0], loaded_id(), g_switching,
+            out    = models_json(library(), active.empty() ? "" : active[0], loaded_id(), g_switching,
                                  g_standby && !g_switching);
             status = 200;
         }
@@ -2267,7 +2576,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
             ModelEntry        entry;
             std::string       ignored;
             const std::string id = loaded_id();
-            q.family             = !id.empty() && g_library.find(id, entry, ignored) ? model_family(entry) : "";
+            q.family             = !id.empty() && library().find(id, entry, ignored) ? model_family(entry) : "";
             q.largest_ok         = g_largest_ok;
             q.other_model_before = g_model_loads > 1;
             // LoRAs that leave too little memory: the run would not start (sd_activity_job_allowed)
@@ -2276,15 +2585,15 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
             status = 200;
         }
     } else if (m == "GET" && p == "loras") {
-        out    = loras_json(kLoras);
+        out    = loras_json(loras_dir());
         status = 200;
     } else if (m == "GET" && p.rfind("loras/info/", 0) == 0) {
-        status = lora_info_get(kLoras, p.substr(11), out);
+        status = lora_info_get(loras_dir(), p.substr(11), out);
     } else if (m == "POST" && p.rfind("loras/info/", 0) == 0) {
-        status = lora_info_post(kLoras, p.substr(11), body != nullptr ? std::string(body, body_len) : std::string(), out);
+        status = lora_info_post(loras_dir(), p.substr(11), body != nullptr ? std::string(body, body_len) : std::string(), out);
     } else if (m == "GET" && p.rfind("loras/preview/", 0) == 0) {
         std::string type;
-        status = lora_preview_get(kLoras, p.substr(14), out, type);
+        status = lora_preview_get(loras_dir(), p.substr(14), out, type);
         ctype  = status == 200 ? (type == "image/png" ? "image/png" : type == "image/webp" ? "image/webp" : "image/jpeg")
                                : "application/json";
     } else if (m == "DELETE" && p.rfind("loras/", 0) == 0) {
@@ -2295,10 +2604,10 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         if (!valid_dest(path, error)) {
             out    = error_json("not a LoRA file: " + path);
             status = 400;
-        } else if (::unlink((std::string(kLoras) + "/" + path).c_str()) == 0) {
+        } else if (::unlink((std::string(loras_dir()) + "/" + path).c_str()) == 0) {
             // its info file and preview go with it (lora_info.hpp)
-            remove_lora_extras(std::string(kLoras) + "/" + path);
-            out    = loras_json(kLoras);
+            remove_lora_extras(std::string(loras_dir()) + "/" + path);
+            out    = loras_json(loras_dir());
             status = 200;
         } else if (errno == ENOENT) {
             out    = error_json("no LoRA " + path);
@@ -2524,7 +2833,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         for (const std::string & in_use : { active.empty() ? std::string() : active[0], loaded }) {
             ModelEntry  entry;
             std::string ignored;
-            if (!in_use.empty() && g_library.find(in_use, entry, ignored)) {
+            if (!in_use.empty() && library().find(in_use, entry, ignored)) {
                 keep.insert(keep.end(), entry.files.begin(), entry.files.end());
                 if (!entry.base.empty()) {
                     in_use_base = entry.base;
@@ -2541,7 +2850,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
         } else if (in_use_base == id) {
             out    = error_json("a preset of " + id + " is in use; switch to another model first", "in_use");
             status = 409;
-        } else if (!g_library.remove(id, keep, deleted, kept, error)) {
+        } else if (!library().remove(id, keep, deleted, kept, error)) {
             out    = error_json(error);
             status = error.rfind("no model", 0) == 0 || error.rfind("not a model", 0) == 0 ? 404 : 409;
         } else {
@@ -2552,7 +2861,7 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
                     remove_model_extras(f);
                 }
             }
-            out    = removed_json(g_library, deleted, kept, active.empty() ? "" : active[0], loaded);
+            out    = removed_json(library(), deleted, kept, active.empty() ? "" : active[0], loaded);
             status = 200;
         }
     } else {
@@ -2631,8 +2940,16 @@ extern "C" void sd_activity_job_end(int ok, const char * output_path) {
 
 int main(int, char **) {
     mkdir(kDir, 0777);
-    for (const char * dir : { kModels, kLoras, kEmbeddings, kPresets, kUpscalers, kTags }) {
+    for (const char * dir : { kEmbeddings, kPresets, kUpscalers, kTags }) {
         mkdir(dir, 0777);  // uploads, downloads and sd-server's lists expect them
+    }
+    // Models and LoRAs: on the console, or on the drive storage.txt names. A drive that is not
+    // mounted stays their place (nothing is made under its empty mount point), and GET storage says so.
+    set_storage_root(read_models_drive(kStorage));
+    if (g_models_there) {
+        mkdir(drive_root(models_drive()).c_str(), 0777);
+        mkdir(models_dir().c_str(), 0777);
+        mkdir(loras_dir().c_str(), 0777);
     }
     // stdout and stderr to a file the PC can fetch over FTP. Both append: with
     // "w", stdout kept its own offset and wrote over what stderr had appended
@@ -2647,6 +2964,8 @@ int main(int, char **) {
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
     std::printf("ps5sd: version " PS5SD_VERSION ", stable-diffusion.cpp %s (%s)\n", sd_version(), sd_commit());
+    std::printf("ps5sd: models and LoRAs on %s (%s)%s\n", models_drive().c_str(), drive_root(models_drive()).c_str(),
+                g_models_there ? "" : ", which is not mounted");
     std::set_terminate(on_terminate);
     ggml_set_abort_callback(on_ggml_abort);
     load_settings();
@@ -2748,8 +3067,9 @@ int main(int, char **) {
         // The model downloader, on its own threads, apart from the server:
         // the queue in downloads.json carries on.
         DownloaderConfig dl;
-        dl.models_dir         = kModels;
-        dl.loras_dir          = kLoras;
+        dl.models_dir         = models_dir();
+        dl.loras_dir          = loras_dir();
+        dl.roots_there        = g_models_there;
         dl.upscalers_dir      = kUpscalers;
         dl.presets_dir        = kPresets;
         dl.queue_file         = std::string(kDir) + "/downloads.json";

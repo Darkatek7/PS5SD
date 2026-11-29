@@ -738,6 +738,16 @@
   .cpline { color: var(--muted); font-size: 0.9rem; margin: 0.5rem 0 0; }
   .cpline.bad { color: var(--bad); }
   .usbdrive .bar { margin: 0.5rem 0 0; }
+  #st-mvbox { margin: 0.6rem 0 0.2rem; padding: 0.9rem; background: var(--sel-bg); border: 1px solid var(--accent-hi); border-radius: 12px; }
+  #st-mvbox:empty { display: none; }
+  #st-mvbox > .cpline:first-child { margin-top: 0; }
+  #st-mvbox .usbhead { margin-bottom: 0; }
+  #st-mvbox .usbhead span { color: var(--text); font-size: 1rem; }
+  #st-mvbox .bar { margin: 0.6rem 0 0.3rem; }
+  #st-mvbox .hint { margin: 0.5rem 0 0; }
+  .mvfile { overflow-wrap: anywhere; font-size: 0.8125rem; color: var(--faint); }
+  .mvcancel { margin: 0.7rem 0 0; }
+  #mvbanner .bar { margin: 0.7rem 0 0.2rem; }
   .gcopy { margin: 0 0 0.9rem; padding: 0.6rem 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
   .gcopy .bar { margin: 0.5rem 0 0.1rem; }
   #gsel-drives span { flex: 1 1 100%; margin-bottom: 0.3rem; }

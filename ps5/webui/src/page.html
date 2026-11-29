@@ -481,6 +481,10 @@
     <div class="mcol">
       <section class="panel">
         <div class="ph"><h2>Models</h2><button type="button" id="m-refresh">Refresh</button></div>
+        <div class="notice" id="mvbanner" style="display:none">
+          <div class="nline"><span class="spin"></span><span id="mvbtext"></span></div>
+          <div class="bar"><div id="mvbfill"></div></div>
+        </div>
         <div class="notice" id="swbox" style="display:none">
           <div class="nline"><span class="spin"></span><span id="swtext"></span></div>
           <div class="bar ind"><div></div></div>
@@ -655,6 +659,14 @@
       <div class="ph"><h2>Storage</h2><button type="button" id="st-refresh">Refresh</button></div>
       <div class="stline" id="st-line"></div>
       <div id="st-used"></div>
+      <div id="st-models" style="display:none">
+        <div class="sublabel">Models and LoRAs</div>
+        <div class="stline" id="st-where"></div>
+        <p class="hint bad" id="st-gone" style="display:none"></p>
+        <div id="st-mvbox"></div>
+        <div id="st-drives"></div>
+        <p class="hint" id="st-mvhint">Extended storage is the M.2 SSD, or a USB drive that the PS5 formatted as extended storage. A USB drive must be exFAT: FAT32 holds no file of 4 GB or more. Models and LoRAs go to the folder PS5SD on the drive.</p>
+      </div>
       <div class="sublabel">USB drives</div>
       <div id="st-usb"></div>
       <p class="hint">Copies go to the folder PS5SD on the drive, which must be formatted exFAT or FAT32. A file that is already there with the same size is skipped.</p>
@@ -1017,6 +1029,7 @@
 @@include js/22d-appearance.js
 @@include js/22e-storage.js
 @@include js/22f-updates.js
+@@include js/22g-move-models.js
 @@include js/23-start-up.js
 </script>
 </body>

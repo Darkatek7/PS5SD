@@ -6062,7 +6062,7 @@
         ],
         "operationId": "getStorage",
         "summary": "Storage on the console",
-        "description": "How much room `/data` has free, what the models, LoRAs, gallery and upscalers use (the folder sizes are kept for 30 seconds), and the USB drives that are mounted with their free space. There is no total: the title cannot read it, so it asks ftpsrv, which tells only the free space.",
+        "description": "How much room `/data` has free, what the models, LoRAs, gallery and upscalers use (the folder sizes are kept for 30 seconds), the USB drives that are mounted with their free space, every drive the models and LoRAs can be on, and where they are. There is no total: the title cannot read it, so it asks ftpsrv, which tells only the free space.",
         "responses": {
           "200": {
             "description": "The storage.",
@@ -6090,7 +6090,7 @@
                     },
                     "used": {
                       "type": "object",
-                      "description": "Bytes the app's folders use under `/data/PS5SD`.",
+                      "description": "Bytes the app's folders use: the models and LoRAs where they are now, the rest under `/data/PS5SD`.",
                       "properties": {
                         "models": {
                           "type": "integer"
@@ -6132,6 +6132,84 @@
                         },
                         "additionalProperties": true
                       }
+                    },
+                    "models_on": {
+                      "type": "object",
+                      "description": "Where the models and LoRAs are: `<path>/models` and `<path>/loras`.",
+                      "properties": {
+                        "drive": {
+                          "type": "string",
+                          "enum": [
+                            "console",
+                            "ext0",
+                            "ext1",
+                            "usb0",
+                            "usb1",
+                            "usb2",
+                            "usb3",
+                            "usb4",
+                            "usb5",
+                            "usb6",
+                            "usb7"
+                          ],
+                          "example": "console"
+                        },
+                        "path": {
+                          "type": "string",
+                          "example": "/data/PS5SD"
+                        },
+                        "there": {
+                          "type": "boolean",
+                          "description": "False when that drive is not mounted: the model list is empty, and writes to it answer 409."
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    "drives": {
+                      "type": "array",
+                      "description": "Every drive the models and LoRAs can move to: the console, extended storage that is mounted (the M.2 SSD) and USB drives.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "enum": [
+                              "console",
+                              "ext0",
+                              "ext1",
+                              "usb0",
+                              "usb1",
+                              "usb2",
+                              "usb3",
+                              "usb4",
+                              "usb5",
+                              "usb6",
+                              "usb7"
+                            ],
+                            "example": "ext1"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "console",
+                              "extended",
+                              "usb"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "example": "/mnt/ext1"
+                          },
+                          "free": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "Bytes free, as ftpsrv tells it (AVBL); null when not known."
+                          }
+                        },
+                        "additionalProperties": true
+                      }
                     }
                   },
                   "additionalProperties": true
@@ -6141,6 +6219,360 @@
           },
           "401": {
             "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ps5sd/v1/app/storage/move": {
+      "get": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "getStorageMove",
+        "summary": "State of the move of the models",
+        "description": "The state of the last move that `POST` started (`idle` before the first one).",
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console"
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1"
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>` or `loras/<path>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in both folders."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already, with the same size."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the move began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "moveModels",
+        "summary": "Move the models and LoRAs to another drive",
+        "description": "Moves the folders `models` and `loras`, with every file in them, to `PS5SD/` on another drive, in the background. The model is unloaded; each file is copied through ftpsrv and its size checked; then `/data/PS5SD/storage.txt` names the drive, the app uses its folders, the old copies are deleted and the model loads again. A failure or a cancel before the switch leaves everything where it was; copies made so far stay and are skipped next time, as is a file that is there with the same size. The files to copy plus 1 GiB must be free there. Poll `GET` for the progress.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "to"
+                ],
+                "properties": {
+                  "to": {
+                    "type": "string",
+                    "enum": [
+                      "console",
+                      "ext0",
+                      "ext1",
+                      "usb0",
+                      "usb1",
+                      "usb2",
+                      "usb3",
+                      "usb4",
+                      "usb5",
+                      "usb6",
+                      "usb7"
+                    ],
+                    "example": "ext1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The move has started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console"
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1"
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>` or `loras/<path>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in both folders."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already, with the same size."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the move began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (code `invalid_request`): `to` is not a drive, nothing is mounted there, or the models are on it already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A move runs, an image job is queued or running, or a download is queued or running (code `conflict`), or the model is switching (code `switching`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "cancelStorageMove",
+        "summary": "Stop the move of the models",
+        "description": "Stops a move while it copies: nothing is switched, and the model loads again. Ignored once the old copies are being deleted.",
+        "responses": {
+          "200": {
+            "description": "The state; it turns `cancelled` once the copy has stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console"
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1"
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>` or `loras/<path>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in both folders."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already, with the same size."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the move began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
             "content": {
               "application/json": {
                 "schema": {

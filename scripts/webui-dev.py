@@ -2,7 +2,7 @@
 """Dev helper: serve the web UI at / and forward every other path to a PS5SD server.
 
     python scripts/webui-dev.py [--port 8787] [--target http://10.0.0.101:7860] [--mock-downloads] [--mock-models]
-                                [--mock-gallery N] [--mock-prompts] [--mock-promptbooks]
+                                [--mock-storage] [--mock-gallery N] [--mock-prompts] [--mock-promptbooks]
                                 [--mock-generate] [--read-only]
 
 The page is put together from ps5/webui/src on every request (as scripts/bundle-webui.sh does
@@ -29,7 +29,13 @@ what the models, LoRAs, gallery and upscalers take, two USB drives), POST and GE
 (a copy that advances over a few seconds; the drive usb1 is nearly full and fails half way), the usb_copy
 setting (GET /ps5sd/v1/app/settings of the console, with usb_copy added; a POST that holds only usb_copy is
 answered here, even with --read-only), the title's icon.png and manifest.webmanifest, and a download that does
-not fit fails at once. Everything else is still forwarded.
+not fit fails at once. It also fakes the move of the models and LoRAs to another drive: models_on and drives in the
+storage answer (the console 20.3 GB free, ext1 565.8 GB, usb0 15.3 GB; models 134.9 GB, LoRAs 17.7 GB), and POST,
+GET and DELETE /ps5sd/v1/app/storage/move. A move takes about 10 seconds (getting ready, copying 12 files, deleting
+the old copies), then models_on is the target and the free space changes; DELETE stops it while it prepares or
+copies; a move to usb0 fails while it prepares (not enough space); a second move while one runs, the drive they are
+on and an unknown drive are answered as the app does (409, 400). GET /__mock/unplug toggles the drive of the models
+as gone (models_on.there false, the drive missing from drives). Everything else is still forwarded.
 
 --mock-gallery N answers the gallery with N mock images: the list (paged as the server pages it, at most 1000 an
 answer, with X-Total-Count), each file and thumbnail (the title's icon), its info, a delete, and the labels. With
@@ -1021,22 +1027,149 @@ ERROR_CODES = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 40
 
 
 class MockStorage:
-    """In-memory stand-in for the storage routes: the console's space, two USB drives, the gallery copy
-    and the usb_copy setting. The copy advances with the clock, so a poll sees it move."""
+    """In-memory stand-in for the storage routes: the console's space, the USB drives, the gallery copy, the
+    usb_copy setting and the move of the models and LoRAs. The copy and the move advance with the clock, so a
+    poll sees them move."""
 
-    CONSOLE = {"path": "/data", "free": 6400 * MB}
-    USED = {"models": 512 * GB, "loras": 4200 * MB, "gallery": 3100 * MB, "upscalers": 200 * MB}
-    USB = [{"id": "usb0", "path": "/mnt/usb0", "free": 91 * GB},
+    CONSOLE = {"path": "/data", "free": 20347 * MB}
+    USED = {"models": 134900 * MB, "loras": 17700 * MB, "gallery": 3100 * MB, "upscalers": 200 * MB}
+    USB = [{"id": "usb0", "path": "/mnt/usb0", "free": 15277 * MB},
            {"id": "usb1", "path": "/mnt/usb1", "free": 800 * MB}]
+    # the drives the models can be on: the console and what is plugged in (usb1 is only for the gallery copy test)
+    DRIVES = [{"id": "console", "kind": "console", "path": "/data", "free": 20347879424},
+              {"id": "ext1", "kind": "extended", "path": "/mnt/ext1", "free": 565778382848},
+              {"id": "usb0", "kind": "usb", "path": "/mnt/usb0", "free": 15277080576}]
+    # the move: seconds of each phase (about 10 in all), the files it names
+    MV_PREPARE, MV_COPY, MV_DELETE = 1.5, 6.5, 2.0
+    MV_FILES = ["models/diffusion_models/flux-2-klein-9b-Q8_0.gguf", "models/diffusion_models/krea-2-turbo-Q4_K_M.gguf",
+                "models/vae/ae.safetensors", "models/text_encoders/qwen3-8b-Q8_0.gguf",
+                "models/text_encoders/t5xxl_fp16.safetensors", "models/clip/clip_l.safetensors",
+                "loras/krea/famegrid-spice.safetensors", "loras/flux/detail-slider.safetensors",
+                "loras/flux/film-grain.safetensors", "loras/sdxl/pixel-art.safetensors",
+                "loras/sdxl/watercolor.safetensors", "loras/zimage/portrait-light.safetensors"]
 
     def __init__(self, gallery_names):
         self.lock = threading.Lock()
         self.gallery_names = gallery_names   # callable: the names of the gallery, newest first
         self.usb_copy = ""
         self.job = None
+        self.on = "console"                  # the drive that holds the models and LoRAs
+        self.drives = [dict(d) for d in self.DRIVES]
+        self.mv = None                       # the move: {to, t0, fail, cancel_at, switched, ended}
+        self.unplugged = False               # GET /__mock/unplug: the drive of the models is not there
+
+    def _drive(self, id):
+        for d in self.drives:
+            if d["id"] == id:
+                return d
+        return None
 
     def free(self):
-        return self.CONSOLE["free"]
+        d = self._drive(self.on)
+        return d["free"] if d else self.CONSOLE["free"]
+
+    def _total(self):
+        return (self.USED["models"] + self.USED["loras"])
+
+    def _console(self):
+        d = self._drive("console")
+        return {"path": d["path"], "free": d["free"]}
+
+    def _move_state(self):
+        """The move as the app answers it, with the switch of the folders done when its time has come."""
+        j = self.mv
+        if j is None:
+            return {"state": "idle", "from": "", "to": "", "file": "", "error": "", "warning": "", "files_total": 0,
+                    "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}
+        now = time.time()
+        t = (j["ended"] or now) - j["t0"]
+        total, nfiles = self._total(), len(self.MV_FILES)
+        out = {"state": "", "from": j["from"], "to": j["to"], "file": "", "error": "", "warning": "",
+               "files_total": nfiles, "files_done": 0, "skipped": 0, "bytes_total": total, "bytes_done": 0,
+               "seconds": int(t)}
+        if j["end_state"]:
+            out["state"] = j["end_state"]
+            out["error"] = j["error"]
+            out["bytes_done"] = j["bytes_done"] if j["end_state"] != "done" else total
+            out["files_done"] = int(out["bytes_done"] * nfiles / total) if total else 0
+            if j["end_state"] == "done":
+                out["files_done"] = nfiles
+            return out
+        if j["cancel_at"] is not None and now >= j["cancel_at"] and t < self.MV_PREPARE + self.MV_COPY:
+            frac = max(0.0, min(1.0, (j["cancel_at"] - j["t0"] - self.MV_PREPARE) / self.MV_COPY))
+            j.update(end_state="cancelled", ended=j["cancel_at"], bytes_done=int(total * frac))
+            return self._move_state()
+        if j["fail"] and t >= self.MV_PREPARE:
+            j.update(end_state="failed", ended=j["t0"] + self.MV_PREPARE, bytes_done=0, error=j["fail"])
+            return self._move_state()
+        if t < self.MV_PREPARE:
+            out["state"] = "preparing"
+            return out
+        if t < self.MV_PREPARE + self.MV_COPY:
+            frac = (t - self.MV_PREPARE) / self.MV_COPY
+            out["state"] = "copying"
+            out["bytes_done"] = int(total * frac)
+            out["files_done"] = min(nfiles - 1, int(frac * nfiles))
+            out["file"] = self.MV_FILES[out["files_done"]]
+            return out
+        out["bytes_done"], out["files_done"] = total, nfiles
+        if not j["switched"]:
+            # the folders switch: the models are on the target, the free space changes
+            j["switched"] = True
+            src, dst = self._drive(j["from"]), self._drive(j["to"])
+            self.on = j["to"]
+            if src:
+                src["free"] += total
+            if dst:
+                dst["free"] -= total
+            for u in self.USB:
+                d = self._drive(u["id"])
+                if d:
+                    u["free"] = d["free"]
+        if t < self.MV_PREPARE + self.MV_COPY + self.MV_DELETE:
+            out["state"] = "deleting"
+            return out
+        j.update(end_state="done", ended=j["t0"] + self.MV_PREPARE + self.MV_COPY + self.MV_DELETE, bytes_done=total)
+        return self._move_state()
+
+    def _models_on(self):
+        path = "/data/PS5SD" if self.on == "console" else self._drive(self.on)["path"] + "/PS5SD"
+        return {"drive": self.on, "path": path, "there": not (self.unplugged and self.on != "console")}
+
+    @staticmethod
+    def _err(status, code, msg):
+        return status, {"error": {"message": msg, "code": code}}
+
+    def _move(self, method, body):
+        st = self._move_state()
+        running = st["state"] in ("preparing", "copying", "deleting")
+        if method == "GET":
+            return 200, st
+        if method == "DELETE":
+            if st["state"] in ("preparing", "copying") and self.mv["cancel_at"] is None:
+                # the copy stops shortly after (the next poll sees cancelled)
+                self.mv["cancel_at"] = time.time() + 0.8
+            return 200, st
+        try:
+            req = json.loads(body or b"{}")
+        except ValueError:
+            req = None
+        to = req.get("to") if isinstance(req, dict) else None
+        if not isinstance(to, str) or not to:
+            return self._err(400, "invalid_request", "the body must be {\"to\": \"ext1\"}")
+        if running:
+            return self._err(409, "conflict", "A move is already running.")
+        if self._drive(to) is None:
+            return self._err(400, "invalid_request", "No such drive, or it is not plugged in: %s." % to)
+        if to == self.on:
+            return self._err(400, "invalid_request", "The models and LoRAs are on %s already." % to)
+        fail = ""
+        dst = self._drive(to)
+        if to == "usb0":
+            fail = "Not enough space on usb0: the move needs %.1f GB, %.1f GB are free." % (self._total() / 1e9, dst["free"] / 1e9)
+        self.mv = {"from": self.on, "to": to, "t0": time.time(), "fail": fail, "cancel_at": None, "switched": False,
+                   "ended": None, "end_state": "", "bytes_done": 0, "error": ""}
+        return 202, self._move_state()
 
     def _state(self):
         j = self.job
@@ -1058,12 +1191,22 @@ class MockStorage:
     def handle(self, method, path, body):
         """Returns (status, object) or None when the path is not one of these routes."""
         route = path.split("?")[0]
+        if route == "/__mock/unplug" and method == "GET":   # toggles: the drive the models are on goes or comes back
+            with self.lock:
+                self.unplugged = not self.unplugged
+                return 200, {"unplugged": self.unplugged}
         if not route.startswith(APP):
             return None
         route = route[len(APP):]
         with self.lock:
+            if route == "storage/move" and method in ("GET", "POST", "DELETE"):
+                return self._move(method, body)
             if method == "GET" and route == "storage":
-                return 200, {"console": dict(self.CONSOLE), "used": dict(self.USED), "usb": [dict(u) for u in self.USB]}
+                self._move_state()   # the switch of the folders is due
+                mo = self._models_on()
+                drives = [dict(d) for d in self.drives if mo["there"] or d["id"] != self.on]   # an unplugged drive is gone
+                return 200, {"console": self._console(), "used": dict(self.USED), "usb": [dict(u) for u in self.USB],
+                             "models_on": mo, "drives": drives}
             if method == "GET" and route == "gallery/copy":
                 return 200, self._state()
             if method == "POST" and route == "gallery/copy":

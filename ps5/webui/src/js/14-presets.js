@@ -336,6 +336,8 @@
   function closeDlg() {
     show('dlg', false);
     dlgFor = null;
+    $('dlg-ok').className = 'danger';   // askMove makes it a plain button
+    $('dlg-body').style.whiteSpace = '';
     if (dlgFrom) { try { dlgFrom.focus(); } catch (e) {} }
   }
 
@@ -350,6 +352,7 @@
   function confirmDelete() {
     var m = dlgFor;
     if (!m) return;
+    if (m.move) { startMove(m.move); return; }
     $('dlg-ok').disabled = true;
     $('dlg-cancel').disabled = true;
     text($('dlg-ok'), 'Deleting…');

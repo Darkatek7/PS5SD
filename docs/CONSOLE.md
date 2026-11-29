@@ -1784,3 +1784,64 @@ then, sizes that round to the same tenth show two decimals ("leave 4.26 GB ... a
   Use its settings. The model switched to the checkpoint, and then the prompt, the negative prompt,
   1024x1536, 30 steps, CFG 5, `euler_a` (Civitai's "Euler a" with "Automatic"), CLIP skip 2 and the seed
   were in the form.
+
+## Models on extended storage (2026-11-29)
+
+Release 1.8.6, FW 13.00. The console has an M.2 SSD as extended storage. It is mounted at `/mnt/ext1`, and
+`/mnt/original_m2` shows the same files. `/mnt/ext0` and the empty `/mnt/usbN` are mount points without a
+drive: ftpsrv's `AVBL` gives 1.7 MB for them, the room of `/mnt` itself. `AVBL /mnt/ext1` gave 567.8 GB,
+`/data` 20.3 GB. The models took 134.9 GB of it, the LoRAs 17.7 GB.
+
+**Reading.** `PS5SD_READTEST` (one thread, 8 MiB `pread()`s, parts not read since the console started):
+
+| File | Part | Into | MB/s |
+|---|---|---|---|
+| `/data/PS5SD/models/ilustmix_v111.safetensors` | 500 MB at 0 | the heap | 1694 |
+| `/mnt/ext1/GTAVIPS5.pkg` (a 212 GB file of the user's) | 500 MB at 100 GB | the heap | 1627 |
+| the same | 1000 MB at 150 GB | the Vulkan buffer | 1802 |
+| `/data/PS5SD/models/illustriousXL_v01.safetensors` | 1000 MB at 2 GB | the Vulkan buffer | 1883 |
+
+- The title reads the M.2 as fast as `/data`.
+- A preset that names `/mnt/ext1/PS5SD/models/sd_turbo-q8_0.gguf` (2.02 GB, put there over FTP from the PC
+  at 114 MB/s) loaded its tensors in 1.13 s (the read 0.88 s), and a 512x512 image in 1 step took 2.0 s.
+
+**Writing.** `PS5SD_DL_WRITETEST`, 6000 MB to `/mnt/ext1/PS5SD`:
+
+| Writer | MB/s | Done |
+|---|---|---|
+| The title's own 8 MiB `write()`s | 600 for 1.5 GB, then 26, then 9 to 12, then 1.5 to 2.9 | 2408 MB in 121.6 s, stopped at the limit |
+| ftpsrv, one 8 MiB `STOR` after the other | 218 to 320 from start to end | 6000 MB in 19.5 s (307 MB/s) |
+
+- The title's writes slow down after about 1.5 GB on the M.2 as they do on `/data`. ftpsrv writes there at
+  about 300 MB/s, nearly four times its rate to `/data` (78 to 89 MB/s, above). A move of the models writes
+  through ftpsrv.
+
+### Moving the models to the M.2
+
+A local build of 1.9.0 (the move), on the same day, with Krea 2 Turbo loaded. `POST /ps5sd/v1/app/storage/move`:
+
+| Run | Files | Copied | Time | Rate |
+|---|---|---|---|---|
+| ext1 to the console: SD-Turbo (2.02 GB) and a test LoRA | 3 | 2.03 GB | 24 s | 84 MB/s |
+| The console to ext1, cancelled after 75 s | 5 of 216 | 22.7 GB | 76 s | about 300 MB/s |
+| The console to ext1 again: the 5 skipped | 216 | 132.7 GB | 627 s | 212 MB/s on average |
+
+- The models and LoRAs of the test console: 216 files, 152.7 GB, of them 134.9 GB models. Together the two
+  runs took about 12 minutes.
+- The rate was about 300 MB/s for the first 30 GB of the second run and its last 45 GB, and 150 to 170 MB/s
+  in between (from `wan2.1_t2v_1.3B_fp16.safetensors` to `Qwen3.5-9B-Q4_K_M.gguf`). The cause is not known:
+  the M.2's own write cache, or files on `/data` that read slower.
+- After the cancel, `storage.txt` still said `console`, Krea 2 loaded from `/data` again, `/data` held the
+  same 216 files, and ext1 held the 5 finished copies and no `.part`. The SHA-256 of Krea 2 (7.2 GB) was the
+  same on both.
+- After the move, every file was on ext1 with its size, nothing was left under `/data/PS5SD/models` and
+  `loras`, and `AVBL /data` went from 20.3 GB to 203.7 GB. Deleting the 216 old files took 8 s.
+- Krea 2 loaded from ext1, and a 512x512 image with a LoRA from ext1 (229 MB) took 24 s. A download (10 MB,
+  with its info file), an upload, a note in a model's info and a delete through the API all went to ext1.
+  After a restart the title came up on ext1 with Krea 2.
+- A start with `storage.txt` naming `ext0`, where no drive is: the library listed no files, a download and a
+  switch were refused (409), and nothing was made under `/mnt/ext0`. A move to the console then copied
+  nothing and switched back.
+- A close of the title while the move copied (the console to ext1, 3 test files): the move was cancelled
+  after 10 s, the second file's `.part` was removed, and `storage.txt` stayed as it was.
+- Not tested: a USB drive as the target. The only one plugged in holds other files.

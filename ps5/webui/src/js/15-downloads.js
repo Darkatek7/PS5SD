@@ -25,6 +25,7 @@
   function enterModels() {
     applyMSub();
     loadStorage(null, 5000);
+    moveCheck();
     loadModels(null);
     loadTokens();
     loadLoras(null);

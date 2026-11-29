@@ -47,7 +47,7 @@
     if (e.good_for) main.appendChild(el('div', 'mmeta good', 'Good for: ' + e.good_for));
     var size = el('div', 'mmeta', bytes(e.bytes) + (files.length > 1 ? ' · ' + files.length + ' files' : ''));
     if (!e.installed && fits(e.bytes) === false) {
-      size.appendChild(el('span', 'lowspace', ' · Needs more space than the console has free (' + bytes(storFree()) + ').'));
+      size.appendChild(el('span', 'lowspace', ' · Needs more space than ' + freeWhere() + ' has free (' + bytes(storFree()) + ').'));
     }
     main.appendChild(size);
     row.appendChild(main);

@@ -787,6 +787,24 @@ Tested on the console ([CONSOLE.md](docs/CONSOLE.md#flux3-klein-at-1024x1024-aft
   with their LoRAs. A 6.9 GB checkpoint is found by its hash in 102 s, a catalog model on Hugging Face in 0.5 s
   ([CONSOLE.md](docs/CONSOLE.md)).
 
+## 1.9.0: models and LoRAs on the M.2 SSD or a USB drive
+
+The console's own storage fills fast (the test console: 20 GB free, 135 GB of models). The PS5's M.2 SSD
+reads as fast as `/data` (1.7 GB/s), and ftpsrv writes to it at 300 MB/s (CONSOLE.md, 2026-11-29).
+
+- [x] **Where they are**: `/data/PS5SD/storage.txt` names the drive (the console, extended storage at
+  `/mnt/ext0` or `/mnt/ext1`, or a USB drive); the app, the library, the downloader and each load use its
+  `PS5SD/models` and `PS5SD/loras`. A drive that is gone at the start leaves the list empty and the queue
+  waiting; nothing is written under its empty mount point.
+- [x] **Move models and LoRAs here** (Settings, Storage; `POST /ps5sd/v1/app/storage/move`): the model is
+  unloaded, the space checked, each file copied through ftpsrv and checked, then the folders switch, the old
+  copies go and the model loads again. A failure or a cancel before the switch changes nothing.
+- [x] **Host tests** of the move, with a drive that fails, fills up or loses a file.
+- [x] **On the console**: the test console's 152.7 GB moved to the M.2 in about 12 minutes; a cancel, a close
+  of the title during the move and a drive that is gone changed nothing; Krea 2 with a LoRA, a download, an
+  upload and a restart work from the M.2 ([CONSOLE.md](docs/CONSOLE.md)). A move to a USB drive is not tested
+  on the console.
+
 ## 1.x, no version yet
 
 - [ ] **A fuller Civitai page** ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26), optional): a model's

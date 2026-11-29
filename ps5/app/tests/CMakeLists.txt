@@ -147,3 +147,11 @@ add_executable(test_storage test_storage.cpp ../models.cpp ../net_family.cpp ../
 target_include_directories(test_storage PRIVATE .. "${SD_DIR}/thirdparty")
 target_link_libraries(test_storage PRIVATE Threads::Threads)
 add_test(NAME storage COMMAND test_storage)
+
+# Moving the models and the LoRAs to another drive: the copy, the skip rule, the
+# space check, the commit, the failures and the stop (model_move.hpp; header only).
+# FtpMoveSink needs ftp_writer.cpp only to link.
+add_executable(test_model_move test_model_move.cpp ../ftp_writer.cpp)
+target_include_directories(test_model_move PRIVATE .. "${SD_DIR}/thirdparty")
+target_link_libraries(test_model_move PRIVATE Threads::Threads)
+add_test(NAME model_move COMMAND test_model_move)

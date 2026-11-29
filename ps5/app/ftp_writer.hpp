@@ -42,6 +42,8 @@ public:
     bool rename(const std::string & from, const std::string & to, std::string & error);
     // MKD: false with error when the server refuses, also for a folder that is there.
     bool mkdir(const std::string & path, std::string & error);
+    // DELE: false with error when the server refuses (a file that is not there too).
+    bool remove(const std::string & path, std::string & error);
     // The file's size; false if it is not there (550) or the server is gone.
     bool size(const std::string & path, uint64_t & out, std::string & error);
     // AVBL: the bytes free on the file system that holds path.

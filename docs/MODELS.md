@@ -20,6 +20,9 @@ It reads `.safetensors`, `.gguf`, `.ckpt` and `.sft` files. Everything lives und
 | `/data/PS5SD/upscalers` | upscalers (ESRGAN, `.pth`): see **Upscalers** below |
 | `/data/PS5SD/tags` | tag files (`.csv` or `.txt`) for the prompt's tag completion; see [API.md](API.md#tag-completion) |
 
+The models and the LoRAs can move to the M.2 SSD or a USB drive: see **Models on another drive** below.
+Their folders are then `/mnt/<drive>/PS5SD/models` and `/mnt/<drive>/PS5SD/loras`.
+
 There are four ways to get a model there:
 
 1. **Download in the web UI.** On the Models tab, **Get more** has four tabs: **Catalog** (the starter
@@ -32,7 +35,8 @@ There are four ways to get a model there:
 2. **Upload in the web UI.** For any file on the computer the browser runs on: models from other
    sites, your own merges and trainings, files you already downloaded. See below.
 3. **FTP from the PC.** The same, with an FTP client or a script. See below.
-4. **A USB drive.** A preset can name files on it. See below.
+4. **Another drive.** The models and LoRAs can move to the M.2 SSD or a USB drive, and a preset can name
+   files on a drive. See **Models on another drive** below.
 
 ## Upload in the web UI
 
@@ -780,10 +784,44 @@ must fit together, plus the working memory for one image.
 If a model does not load, the server goes back to the last one that worked. The reason is in
 `/data/PS5SD/app.log`.
 
-## A USB drive
+## Models on another drive
 
-The title can read a USB drive at `/mnt/usb0` (exFAT). A preset can name files there with an absolute
-path. That keeps big models off the console's storage:
+The console's own storage fills up fast: the catalog alone is over 100 GB. The models and the LoRAs can
+live on the PS5's extended storage (the M.2 SSD, `/mnt/ext1` or `/mnt/ext0`) or on a USB drive
+(`/mnt/usb0` to `usb7`, exFAT) instead.
+
+1. In Settings, under **Storage**, **Models and LoRAs** says where they are.
+2. Each other drive has **Move models and LoRAs here**. It says how much moves, how much is free there and
+   about how long it takes, and asks first.
+3. The model is unloaded, and no images can be made while they move. The page shows the progress and has
+   **Cancel**.
+4. Each file is copied and checked. Only then does the app use the new folders and delete the old copies.
+   The model then loads again.
+
+- Both folders move together: `models` (with its subfolders, presets' files, info and pictures) and
+  `loras`. Presets, upscalers, embeddings and the gallery stay on the console.
+- A failure or **Cancel** leaves everything where it was. The files copied so far stay on the drive, and
+  the next move skips them.
+- Moving back works the same way: **Move models and LoRAs here** on the console.
+- The folders on the drive are `PS5SD/models` and `PS5SD/loras`. Files you put there yourself (over FTP, or
+  from a PC) are in the library like the others.
+- Downloads and uploads go to the drive the models are on, and **Free on ...** in **Get more** is that
+  drive's room.
+- If the drive is not there when the title starts (a USB drive unplugged), the model list is empty and
+  downloads wait. Plug it in and press **Refresh** under Storage. To give up a drive that is gone, move to
+  another one: nothing is copied then, and the app uses that drive's folders.
+- A USB drive must be exFAT. FAT32 holds no file of 4 GB or more, and the move stops with that message.
+
+Measured on the console: the title reads models from the M.2 as fast as from its own storage (about
+1.7 GB/s; SD-Turbo loaded in 1.1 s). The copy goes through ftpsrv: 152.7 GB of models and LoRAs moved to
+the M.2 in about 12 minutes (150 to 300 MB/s), and about 85 MB/s go back to the console. A move to a USB
+drive has not been measured. A USB stick is much slower to read from: SDXS
+(683 MB) was read in 7.5 s (about 90 MB/s), so a 7 GB SDXL checkpoint needs over a minute just to read.
+The weights are read at the first image after a switch, not at the switch itself.
+
+### A preset with a file on a drive
+
+A preset can also name a file anywhere on a drive with an absolute path, without moving anything:
 
 ```text
 # name: SDXL finetune (USB)
@@ -793,10 +831,9 @@ path. That keeps big models off the console's storage:
 q8_0
 ```
 
-Measured with SDXS (683 MB) on an exFAT USB stick: the weights were read in 7.5 s (about 90 MB/s),
-so a 7 GB SDXL checkpoint needs over a minute just to read. The weights are read at the first image
-after a switch, not at the switch itself. Writing to the stick over FTP ran at about 6 MB/s. A file
-on USB is listed only through a preset.
+A file outside the models folder is listed only through a preset.
+
+### The gallery on a USB drive
 
 The gallery can go to a USB drive too, so a recovery of the console that wipes `/data` does not take the
 pictures with it. In Settings, under **Storage**, each drive that is plugged in has **Copy the gallery here**

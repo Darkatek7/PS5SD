@@ -206,6 +206,10 @@ The server holds one model in memory. A model is a **library entry**:
 - a **checkpoint**: a single `.safetensors`, `.ckpt` or `.gguf` file directly in `/data/PS5SD/models`
   (its id is the file name).
 
+The models and the LoRAs can be on another drive (see [Moving the models and LoRAs](#moving-the-models-and-loras)).
+`/data/PS5SD/models` and `/data/PS5SD/loras` in this document then mean `/mnt/<drive>/PS5SD/models` and
+`/mnt/<drive>/PS5SD/loras`. A preset's relative paths are read from the models folder wherever it is.
+
 `/data/PS5SD/model.txt` names the active entry. Switching the model writes that file and loads the new
 entry into the running server. Before it loads, the server finishes the job that is running.
 
@@ -556,19 +560,58 @@ A Hugging Face or Civitai token for gated models goes in `/data/PS5SD/hf-token.t
 `www.civitai.red`) is taken as the same link on `civitai.com`. A finished download into `loras` is looked up
 (see [LoRA info](#lora-info)).
 
-A download fails at once when it does not fit: its size plus 1 GiB must be free on `/data`. Its `error` then
+A download fails at once when it does not fit: its size plus 1 GiB must be free on the drive it goes to. Its `error` then
 says so, for example "Not enough space on the console: it needs 7.3 GB, 5.1 GB are free."
 
 ### Storage
 
 | Route | |
 |---|---|
-| `GET /ps5sd/v1/app/storage` | `{"console": {"path": "/data", "free": 88116887552}, "used": {"models": ..., "loras": ..., "gallery": ..., "upscalers": ...}, "usb": [{"id": "usb0", "path": "/mnt/usb0", "free": 15370747904}]}`, in bytes |
+| `GET /ps5sd/v1/app/storage` | `{"console": {"path": "/data", "free": 88116887552}, "used": {"models": ..., "loras": ..., "gallery": ..., "upscalers": ...}, "usb": [{"id": "usb0", "path": "/mnt/usb0", "free": 15370747904}], "models_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "drives": [{"id": "console", "kind": "console", "path": "/data", "free": ...}, {"id": "ext1", "kind": "extended", "path": "/mnt/ext1", "free": ...}]}`, in bytes |
+| `POST /ps5sd/v1/app/storage/move` | `{"to": "ext1"}`: moves the models and the LoRAs to that drive (below). `202` with the state as `GET` gives it |
+| `GET /ps5sd/v1/app/storage/move` | the last move: `{"state": "idle", "from": "", "to": "", "file": "", "error": "", "warning": "", "files_total": 0, "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}` |
+| `DELETE /ps5sd/v1/app/storage/move` | stops a move while it copies; `200` with the state |
 
 - `free` comes from ftpsrv (its `AVBL`): the title cannot read it itself. It is `null` when no FTP server
   answers. There is no total for the same reason.
-- `used` is what the folders under `/data/PS5SD` hold; the sizes are kept for 30 s.
-- `usb` lists the drives that are plugged in (`/mnt/usb0` to `/mnt/usb7`).
+- `used` is what the folders hold; the sizes are kept for 30 s. `models` and `loras` are the folders where
+  the models and the LoRAs are now.
+- `usb` lists the USB drives that are plugged in (`/mnt/usb0` to `/mnt/usb7`).
+- `drives` lists every place the models and LoRAs can be: the console (`/data`), extended storage that is
+  mounted (`/mnt/ext0`, `/mnt/ext1`: the M.2 SSD, or a USB drive the PS5 formatted as extended storage) and
+  the USB drives. `kind` is `console`, `extended` or `usb`.
+- `models_on` says where they are: `<path>/models` and `<path>/loras`. `there` is `false` when that drive is
+  not mounted. The model list is empty then, and downloads, uploads and changes to models and LoRAs answer
+  409 until the drive is back or they are moved to another drive.
+
+#### Moving the models and LoRAs
+
+`POST storage/move` moves both folders, with every file in them (presets, upscalers, embeddings and the
+gallery stay on the console). It:
+
+1. unloads the model (`state` `preparing`; no images can be made until the move is over),
+2. checks the space: the files to copy plus 1 GiB must be free on the drive,
+3. copies each file through ftpsrv as `<name>.part`, renames it and checks its size (`copying`),
+4. switches to the new folders and writes `/data/PS5SD/storage.txt` (the drive's id),
+5. deletes the old copies (`deleting`), and empty folders,
+6. loads the model again, from its new place (`done`).
+
+- A file that is on the drive already with the same size is not copied again (`skipped`); `bytes_total`
+  counts only the files to copy.
+- A failure or a `DELETE` before step 4 leaves the models where they were (`failed` with `error`, or
+  `cancelled`). The files copied so far stay on the drive, and the next move skips them.
+- Old copies that could not be deleted are named in `warning`.
+- `to` is `console`, `ext0`, `ext1` or `usb0` to `usb7`. A USB drive must be exFAT: FAT32 holds no file of
+  4 GB or more, and the error says so.
+- With the drive that holds them gone (`there` `false`), a move copies nothing and only switches to the
+  folders on `to`.
+- Answers: `400` `invalid_request` for a drive that is not one of these, has nothing mounted, or holds them
+  already; `409` `conflict` while a move runs, an image job is queued or running, or a download is queued
+  or running; `409` `switching` during a model switch.
+- During a move, model switches, downloads, uploads to `models` and `loras`, and changes to models and
+  LoRAs (delete, info, preview, lookup) answer `409` `conflict`.
+- Measured on the console: 152.7 GB moved to the M.2 in about 12 minutes (150 to 300 MB/s); about 85 MB/s
+  go to `/data`.
 
 ## Uploading files
 

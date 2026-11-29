@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ps5sd <ps5sd@localhost>
+Date: Sun, 29 Nov 2026 14:00:00 +0200
+Subject: [PATCH] server: tell the application how many jobs are pending
+
+sd_server_jobs_pending() counts the async jobs that are queued or
+generating, under the job manager's lock, as the model routes do before a
+switch. PS5SD asks before it moves the model files to another drive: the
+model is unloaded for the move, and a job that was still queued would then
+fail. 0 while no server runs.
+---
+ examples/server/main.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/examples/server/main.cpp b/examples/server/main.cpp
+index f11e109..2ca4961 100644
+--- a/examples/server/main.cpp
++++ b/examples/server/main.cpp
+@@ -404,6 +404,18 @@ extern "C" int sd_server_load(int argc, char** argv_in) {
+     return ok ? 0 : 1;
+ }
+ 
++// PS5SD: the jobs that are queued or generating, 0 while no server runs. The
++// application asks before it moves the model files (a load in standby would fail
++// the queued ones).
++extern "C" int sd_server_jobs_pending(void) {
++    std::lock_guard<std::mutex> lock(g_serving_mutex);
++    if (g_serving == nullptr || g_serving->async_job_manager == nullptr) {
++        return 0;
++    }
++    std::lock_guard<std::mutex> jobs(g_serving->async_job_manager->mutex);
++    return static_cast<int>(count_pending_jobs(*g_serving->async_job_manager));
++}
++
+ extern "C" void sd_server_terminate(void) {
+     g_sd_server_stop = true;
+     sd_events_stop(true);
+-- 
+2.43.0

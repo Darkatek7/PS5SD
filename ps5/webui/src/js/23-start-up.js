@@ -255,6 +255,7 @@
     loadGallery(function () { lastItemReady(1); }, true);
     drawModels();
     dlPoll();
+    moveCheck();   // a move of the models that runs now (started on another page)
     // The tab open last time comes back; an address with #models, #help or #settings wins over it.
     var last = load('tab');
     if (last === 'gallery' || last === 'models' || last === 'settings' || last === 'help') setView(last);

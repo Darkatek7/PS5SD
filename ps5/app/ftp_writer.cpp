@@ -314,6 +314,23 @@ bool FtpWriter::mkdir(const std::string & path, std::string & error) {
     return true;
 }
 
+bool FtpWriter::remove(const std::string & path, std::string & error) {
+    if (!connect(error)) {
+        return false;
+    }
+    int         code = 0;
+    std::string text;
+    if (!command("DELE " + path, code, text, error)) {
+        close();
+        return false;
+    }
+    if (code / 100 != 2) {
+        error = "ftpsrv: " + text;
+        return false;
+    }
+    return true;
+}
+
 bool FtpWriter::size(const std::string & path, uint64_t & out, std::string & error) {
     if (!connect(error)) {
         return false;

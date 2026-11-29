@@ -53,13 +53,30 @@ DownloaderConfig                   g_cfg;
 std::atomic<bool>                  g_stop{ false };
 bool                               g_started = false;
 
+// Where models and LoRAs go: g_cfg's at the start, another drive's after a move of the models
+// (downloader_set_roots). g_roots_there is false while the drive that holds them is not mounted;
+// the queue then waits, so nothing is written under an empty mount point.
+std::mutex        g_root_mutex;
+std::string       g_models_root, g_loras_root;
+std::atomic<bool> g_roots_there{ true };
+
+std::string models_root() {
+    std::lock_guard<std::mutex> lock(g_root_mutex);
+    return g_models_root;
+}
+
+std::string loras_root() {
+    std::lock_guard<std::mutex> lock(g_root_mutex);
+    return g_loras_root;
+}
+
 std::string models_path(const std::string & dest) {
-    return g_cfg.models_dir + "/" + dest;
+    return models_root() + "/" + dest;
 }
 
 // Where a download of kind ("models", "loras" or "upscalers") lands.
 std::string target_path(const std::string & kind, const std::string & dest) {
-    return (kind == "loras" ? g_cfg.loras_dir : kind == "upscalers" ? g_cfg.upscalers_dir : g_cfg.models_dir) + "/" + dest;
+    return (kind == "loras" ? loras_root() : kind == "upscalers" ? g_cfg.upscalers_dir : models_root()) + "/" + dest;
 }
 
 bool file_exists(const std::string & path) {
@@ -139,7 +156,7 @@ Item * find_item_locked(const std::string & id) {
 // and a rename). Returns false when it could not be written.
 bool write_preset_if_complete(const std::string & catalog_id) {
     const CatalogEntry * e = find_catalog(catalog_id);
-    if (e == nullptr || !catalog_files_present(*e, g_cfg.models_dir)) {
+    if (e == nullptr || !catalog_files_present(*e, models_root())) {
         return true;
     }
     std::error_code ec;
@@ -747,7 +764,7 @@ void run_one(Item & item) {
         std::string    space_error;
         const uint64_t have = std::min(file_size_of(part), p.total);
         if (p.total > 0 && ftp_free_space(fs::u8path(dest).parent_path().string(), volume_free, space_error)) {
-            const std::string shortfall = space_shortfall(p.total - have, volume_free);
+            const std::string shortfall = space_shortfall(p.total - have, volume_free, dest);
             if (!shortfall.empty()) {
                 if (!stopping(item)) {
                     set_failed(item, shortfall);
@@ -897,8 +914,9 @@ void manager() {
         {
             std::unique_lock<std::mutex> lock(g_mutex);
             g_cv.wait(lock, [] {
-                return g_stop || std::any_of(g_items.begin(), g_items.end(),
-                                             [](const std::unique_ptr<Item> & i) { return i->rec.state == "queued"; });
+                return g_stop || (g_roots_there && std::any_of(g_items.begin(), g_items.end(), [](const std::unique_ptr<Item> & i) {
+                                      return i->rec.state == "queued";
+                                  }));
             });
             if (g_stop) {
                 return;
@@ -983,7 +1001,7 @@ LookupIo lookup_io(HttpClient & client) {
 int lora_lookup_route(const std::string & rel, std::string & out) {
     HttpClient  client;
     std::string answer_body;
-    const int   status = lora_lookup(g_cfg.loras_dir, rel, lookup_io(client), answer_body);
+    const int   status = lora_lookup(loras_root(), rel, lookup_io(client), answer_body);
     out                = answer_body;
     return status;
 }
@@ -993,7 +1011,7 @@ int lora_lookup_route(const std::string & rel, std::string & out) {
 int model_lookup_route(const std::string & rel, bool hash, std::string & out) {
     HttpClient  client;
     std::string answer_body;
-    const int   status = model_lookup(g_cfg.models_dir, rel, catalog_source(rel, g_cfg.models_dir), hash,
+    const int   status = model_lookup(models_root(), rel, catalog_source(rel, models_root()), hash,
                                       lookup_io(client), answer_body);
     out                = answer_body;
     return status;
@@ -1002,9 +1020,9 @@ int model_lookup_route(const std::string & rel, bool hash, std::string & out) {
 // POST loras/preview/<path>, models/preview/<path>: an example image becomes the preview.
 int preview_set_route(bool model, const std::string & rel, const std::string & body, std::string & out) {
     HttpClient client;
-    return model ? model_preview_set(g_cfg.models_dir, rel, catalog_source(rel, g_cfg.models_dir), body,
+    return model ? model_preview_set(models_root(), rel, catalog_source(rel, models_root()), body,
                                      lookup_io(client), out)
-                 : lora_preview_set(g_cfg.loras_dir, rel, body, lookup_io(client), out);
+                 : lora_preview_set(loras_root(), rel, body, lookup_io(client), out);
 }
 
 // A model came from a link (not the catalog's): its sidecar keeps the link, and Civitai or Hugging Face
@@ -1016,7 +1034,7 @@ void after_model_download(const std::string & url, const std::string & dest) {
     Source      src;
     std::string error;
     const bool  civitai = classify_url(url, src, error) && src.kind == "civitai";
-    if (!note_lora_source(g_cfg.models_dir + "/" + dest, url, civitai ? src.civitai_version : std::string(), error)) {
+    if (!note_lora_source(models_root() + "/" + dest, url, civitai ? src.civitai_version : std::string(), error)) {
         std::printf("ps5sd: model %s: cannot write its info file: %s\n", dest.c_str(), error.c_str());
         return;
     }
@@ -1034,7 +1052,7 @@ void after_lora_download(const std::string & url, const std::string & dest) {
     Source      src;
     std::string error;
     const bool  civitai = classify_url(url, src, error) && src.kind == "civitai";
-    if (!note_lora_source(g_cfg.loras_dir + "/" + dest, url, civitai ? src.civitai_version : std::string(), error)) {
+    if (!note_lora_source(loras_root() + "/" + dest, url, civitai ? src.civitai_version : std::string(), error)) {
         std::printf("ps5sd: LoRA %s: cannot write its info file: %s\n", dest.c_str(), error.c_str());
         return;
     }
@@ -1106,7 +1124,7 @@ int post_catalog(const CatalogEntry & e, std::string & out) {
         // Every file first, so nothing is queued when one of them is in the way.
         for (const CatalogFile & f : e.files) {
             const std::string path = models_path(f.dest);
-            if (file_exists(path) && !catalog_file_present(f, g_cfg.models_dir)) {
+            if (file_exists(path) && !catalog_file_present(f, models_root())) {
                 return answer(out, 409, error_json("a different file is at " + std::string(f.dest) + " (" +
                                                    std::to_string(file_size_of(path)) + " bytes, the catalog's has " +
                                                    std::to_string(f.bytes) + "); move it away first"));
@@ -1504,8 +1522,16 @@ void downloader_start(const DownloaderConfig & config) {
             item->rec = r;
             g_items.push_back(std::move(item));
         }
-        std::error_code ec;
-        fs::create_directories(fs::u8path(g_cfg.models_dir), ec);
+        {
+            std::lock_guard<std::mutex> roots(g_root_mutex);
+            g_models_root = config.models_dir;
+            g_loras_root  = config.loras_dir;
+        }
+        g_roots_there = config.roots_there;
+        if (config.roots_there) {
+            std::error_code ec;
+            fs::create_directories(fs::u8path(config.models_dir), ec);
+        }
     }
     size_t queued = 0;
     for (const auto & r : loaded) {
@@ -1538,6 +1564,26 @@ void downloader_start(const DownloaderConfig & config) {
     std::thread([] { run_guarded("download manager", manager); }).detach();
 }
 
+void downloader_set_roots(const std::string & models_dir, const std::string & loras_dir, bool there) {
+    {
+        std::lock_guard<std::mutex> lock(g_root_mutex);
+        g_models_root = models_dir;
+        g_loras_root  = loras_dir;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);  // the manager checks g_roots_there under it
+        g_roots_there = there;
+    }
+    g_cv.notify_all();
+}
+
+bool downloader_busy() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return std::any_of(g_items.begin(), g_items.end(), [](const std::unique_ptr<Item> & i) {
+        return i->active || i->rec.state == "queued" || i->rec.state == "running";
+    });
+}
+
 void downloader_stop() {
     g_stop = true;
     g_cv.notify_all();
@@ -1551,7 +1597,7 @@ int downloader_route(const std::string & method, const std::string & path, const
                      std::string & out) {
     try {
         if (method == "GET" && path == "catalog") {
-            return answer(out, 200, catalog_json(g_cfg.models_dir, g_cfg.presets_dir));
+            return answer(out, 200, catalog_json(models_root(), g_cfg.presets_dir));
         }
         if (method == "GET" && path == "downloads") {
             std::lock_guard<std::mutex> lock(g_mutex);

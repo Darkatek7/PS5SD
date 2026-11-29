@@ -255,6 +255,8 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   leave less than 4 GiB of the pool (`lora_refusal` in `mem_fit.cpp`, tested in `ps5/app/tests/`):
   Krea 2 Turbo with a LoRA of 1.56 GB ended the title (docs/CONSOLE.md). `POST /ps5sd/v1/app/fit` gives the
   same answer for the web UI's LoRA list before the run.
+  `patches/sdcpp/0091` adds `sd_server_jobs_pending()`: the async jobs that are queued or generating, counted
+  under the job manager's lock. A move of the models starts only when there are none.
   `prompt_books.hpp` keeps the prompt collections (`/data/PS5SD/promptbooks.json`) and `prompt_expand.hpp` expands
   `{a|b}`, `__name__` and `__lora__` for `POST /ps5sd/v1/app/prompts/expand`; the page does the same in
   `js/09f-wildcards.js`. Both are tested in `ps5/app/tests/`.
@@ -329,6 +331,17 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   loads. So `ftp_free_space` (`ftp_writer.cpp`) asks ftpsrv with `AVBL`. A drive at `/mnt/usb0` to `usb7`
   is told from an empty mount point by its `st_dev`. The downloader asks the same before a download and
   fails it at once when its size plus 1 GiB is not free (`space_shortfall`).
+- Models and LoRAs on another drive (`model_move.hpp`, `storage.hpp`, `POST`, `GET` and `DELETE
+  /ps5sd/v1/app/storage/move`): `/data/PS5SD/storage.txt` names the drive (`console`, `ext0`, `ext1`, `usb0`
+  to `usb7`; none: the console), and `main.cpp` keeps the folders as run-time values (`models_dir()`,
+  `loras_dir()`, `library()`), which the downloader gets too (`downloader_set_roots`). `--lora-model-dir` is
+  passed with each load, so a load after the move uses the new folder. A drive that is not mounted stays the
+  place: the library is empty, the download queue waits, and `storage_refusal` answers 409 for writes, so
+  nothing is written under an empty mount point. The move runs on one thread (`ModelMover`): it holds the
+  server in standby (`g_hold_standby`), lists the files, checks the space with `AVBL`, copies each through
+  ftpsrv (`FtpMoveSink`: 8 MiB `pread()`s, one `STOR` of `<name>.part`, `RNFR`/`RNTO`) and checks its size,
+  then writes `storage.txt` and switches the folders, deletes the old copies, and loads the model again.
+  The title's own writes slow to about 2 MB/s after 1.5 GB on extended storage too (docs/CONSOLE.md).
 - Copies on a USB drive (`usb_copy.hpp`, `POST` and `GET /ps5sd/v1/app/gallery/copy`, the setting
   `usb_copy`): one thread copies gallery files and their parameters to `/mnt/<drive>/PS5SD/`, through
   ftpsrv as the downloader writes (`FtpSink`, with `MKD` for the folders), skipping a file that is there
