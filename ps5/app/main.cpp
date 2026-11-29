@@ -1463,6 +1463,11 @@ ModelMover & mover() {
     return *m;
 }
 
+// A move starts, or a request that writes into the models' or LoRAs' folders begins: one at a time, so
+// a move never starts under such a write, and no such write begins under a move.
+std::mutex g_move_gate;
+int        g_folder_writes = 0;  // the requests of that kind running now; guarded by g_move_gate
+
 void stop_model_move() {
     mover().cancel();  // ignored when none runs, and once the old copies are being deleted
 }
@@ -1515,9 +1520,18 @@ int start_move(const std::string & body, std::string & out) {
     roots.to            = { drive_root(to) + "/models", drive_root(to) + "/loras" };
     roots.to_drive_path = to == "console" ? "/data" : "/mnt/" + to;
     std::string error;
-    if (!mover().start(from, to, roots, error)) {
-        out = error_json(error, "conflict");
-        return 409;
+    {
+        // an upload or a lookup that writes into the folders now would leave its file behind in the old ones
+        std::lock_guard<std::mutex> lock(g_move_gate);
+        if (g_folder_writes > 0) {
+            out = error_json("a file is being uploaded, or a model or LoRA looked up; move the models when it is done",
+                             "conflict");
+            return 409;
+        }
+        if (!mover().start(from, to, roots, error)) {
+            out = error_json(error, "conflict");
+            return 409;
+        }
     }
     std::printf("ps5sd: move of the models from %s to %s asked for\n", from.c_str(), to.c_str());
     out = move_state_json(mover().state());
@@ -1526,15 +1540,8 @@ int start_move(const std::string & body, std::string & out) {
 
 // Why a request may not run now because of where the models are, "" when it may. While they move,
 // nothing writes into their folders or loads a model (ask_switch says so itself); while the drive
-// that holds them is not there, nothing is written to its empty mount point.
-std::string storage_refusal(const std::string & m, const std::string & p) {
-    if (m == "GET" || p == "storage/move") {
-        return "";
-    }
-    const bool files    = p.rfind("models", 0) == 0 || p.rfind("loras", 0) == 0 || p.rfind("uploads/models/", 0) == 0 ||
-                       p.rfind("uploads/loras/", 0) == 0;
-    const bool download = m == "POST" && (p == "downloads" || (p.rfind("downloads/", 0) == 0 && p.size() > 16 &&
-                                                                 p.compare(p.size() - 6, 6, "/retry") == 0));
+// that holds them is not there, nothing is written to its empty mount point. Called with g_move_gate held.
+std::string storage_refusal_locked(bool files, bool download) {
     if (!files && !download) {
         return "";
     }
@@ -1549,6 +1556,37 @@ std::string storage_refusal(const std::string & m, const std::string & p) {
     }
     return "";
 }
+
+// One request that may write into the models' or LoRAs' folders (method m, app path p): enter() says
+// why it may not run, or counts it until the guard ends.
+class FolderWrite {
+  public:
+    std::string enter(const std::string & m, const std::string & p) {
+        if (m == "GET" || p == "storage/move") {
+            return "";
+        }
+        const bool files = p.rfind("models", 0) == 0 || p.rfind("loras", 0) == 0 || p.rfind("uploads/models/", 0) == 0 ||
+                           p.rfind("uploads/loras/", 0) == 0;
+        const bool download = m == "POST" && (p == "downloads" || (p.rfind("downloads/", 0) == 0 && p.size() > 16 &&
+                                                                     p.compare(p.size() - 6, 6, "/retry") == 0));
+        std::lock_guard<std::mutex> lock(g_move_gate);
+        const std::string           why = storage_refusal_locked(files, download);
+        if (why.empty() && files) {
+            g_folder_writes++;
+            counted_ = true;
+        }
+        return why;
+    }
+    ~FolderWrite() {
+        if (counted_) {
+            std::lock_guard<std::mutex> lock(g_move_gate);
+            g_folder_writes--;
+        }
+    }
+
+  private:
+    bool counted_ = false;
+};
 
 // Makes the library entry `id` the active model and has the server started
 // again with it, once the request that asks has been answered (models/active,
@@ -1999,7 +2037,8 @@ extern "C" int sd_app_upload(const char * path, uint64_t length, sd_app_reader r
     }
     std::string out;
     int         status;
-    const std::string why = storage_refusal("POST", p);
+    FolderWrite       folder_write;
+    const std::string why = folder_write.enter("POST", p);
     if (g_quit_requested) {
         out    = error_json("the app is stopping", "stopping");
         status = 503;
@@ -2290,7 +2329,8 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
     // The downloader's routes (downloader.hpp: catalog, downloads, hf/search);
     // it catches its own errors.
     int status = 0;
-    if (const std::string why = storage_refusal(m, p); !why.empty()) {
+    FolderWrite folder_write;  // counted while this request runs
+    if (const std::string why = folder_write.enter(m, p); !why.empty()) {
         out    = error_json(why, "conflict");
         status = 409;
     } else {

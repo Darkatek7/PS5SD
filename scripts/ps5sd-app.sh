@@ -269,10 +269,21 @@ log() {
     fcurl --max-time 60 "$(ftp_url "$data/app.log")"
 }
 
+# The models folder: $data/models, or PS5SD/models on the drive storage.txt names (since 1.9.0).
+models_dir() {
+    local drive
+    drive=$(fcurl --max-time 10 "$(ftp_url "$data/storage.txt")" 2> /dev/null | head -n 1 | tr -d '\r ' || true)
+    case $drive in
+        ext0 | ext1 | usb[0-7]) echo "/mnt/$drive/PS5SD/models" ;;
+        *) echo "$data/models" ;;
+    esac
+}
+
 model() {
-    local arg=${1:?usage: model <local file | name or path on the console>} remote lsize rsize
+    local arg=${1:?usage: model <local file | name or path on the console>} remote lsize rsize models
+    models=$(models_dir)
     if [ -f "$arg" ]; then
-        remote="$data/models/$(basename "$arg")"
+        remote="$models/$(basename "$arg")"
         lsize=$(wc -c < "$arg" | tr -d ' ')
         ensure_data_dirs
         rsize=$(ftp_size "$remote")
@@ -288,7 +299,7 @@ model() {
     else
         case $arg in
             /*) remote=$arg ;;
-            *) remote="$data/models/$arg" ;;
+            *) remote="$models/$arg" ;;
         esac
         [ -n "$(ftp_size "$remote")" ] || die "$remote is not on the console (and $arg is not a local file)"
     fi

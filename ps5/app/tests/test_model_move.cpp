@@ -327,7 +327,7 @@ void test_full_move() {
     e.expected_at_commit.push_back((e.to_loras / "l.safetensors").string());
     e.expected_at_commit.push_back((e.to_loras / "sub" / "m.safetensors").string());
 
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     e.self = &mover;
     check(mover.state().state == "idle" && !mover.running(), "idle at first");
     check(e.run(mover), "the move runs and ends");
@@ -380,7 +380,7 @@ void test_skip_and_overwrite() {
     write(e.from_loras / "l.safetensors", bytes_of('l', 50));
     write(e.to_models / "a.gguf", bytes_of('S', 100));  // the same size: kept as it is
     write(e.to_models / "b.gguf", bytes_of('O', 10));   // another size: replaced
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     check(e.run(mover), "runs");
     const MoveState s = mover.state();
     check(s.state == "done" && s.files_total == 3 && s.files_done == 3 && s.skipped == 1 && s.bytes_total == 250 &&
@@ -393,11 +393,26 @@ void test_skip_and_overwrite() {
     check(files_under(e.from_models) == 0 && files_under(e.from_loras) == 0, "the skipped source is deleted too");
 }
 
+void test_small_files_copied_again() {
+    Env e("small");
+    const std::string big(static_cast<size_t>(kMoveSkipMin), 'B');
+    write(e.from_models / "big.gguf", big);
+    write(e.from_models / "big.json", bytes_of('n', 40));   // an info file whose notes changed
+    write(e.to_models / "big.gguf", std::string(big.size(), 'S'));  // a copy of an earlier run: kept
+    write(e.to_models / "big.json", bytes_of('o', 40));             // the same length, old notes: copied again
+    ModelMover mover(e.hooks());
+    check(e.run(mover), "runs");
+    const MoveState s = mover.state();
+    check(s.state == "done" && s.skipped == 1 && s.bytes_total == 40, "only the large file is skipped: " + move_state_json(s));
+    check(read(e.to_models / "big.json") == bytes_of('n', 40), "the small file was copied again");
+    check(read(e.to_models / "big.gguf") == std::string(big.size(), 'S'), "the large same-size file was skipped");
+}
+
 void test_space() {
     Env e("space");
     const uint64_t total = make_files(e);
     e.free_bytes         = total + kSpaceMargin - 1;
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     check(e.run(mover), "runs");
     MoveState s = mover.state();
     check(s.state == "failed" && s.error.rfind("Not enough space on ext1: the move needs ", 0) == 0 &&
@@ -416,7 +431,7 @@ void test_space() {
     write(e2.from_models / "a.gguf", bytes_of('a', 100));
     write(e2.to_models / "a.gguf", bytes_of('a', 100));
     e2.free_bytes = 0;
-    ModelMover m2(e2.hooks());
+    ModelMover m2(e2.hooks(), 0);
     check(e2.run(m2) && m2.state().state == "done" && e2.commits == 1 && e2.puts == 0, "everything there already: no room needed");
 }
 
@@ -437,7 +452,7 @@ void test_failing_sink() {
         error = "the drive is full";
         return false;
     };
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     check(e.run(mover), "runs");
     MoveState s = mover.state();
     check(s.state == "failed" && s.error == "the drive is full", "failed: " + move_state_json(s));
@@ -469,7 +484,7 @@ void test_failing_sink() {
         write(dst, bytes_of('a', 60));  // "succeeds" with a short file
         return true;
     };
-    ModelMover m2(e2.hooks());
+    ModelMover m2(e2.hooks(), 0);
     check(e2.run(m2), "runs (2)");
     s = m2.state();
     check(s.state == "failed" && s.error == "The copy of models/a.gguf has 60 bytes, not 100.", "size check: " + s.error);
@@ -488,7 +503,7 @@ void test_vanishing_source() {
             }
             return std::nullopt;
         };
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs");
         const MoveState s = mover.state();
         check(s.state == "failed" && s.error == "b.gguf is gone from " + e.from_models.string() + ".",
@@ -505,7 +520,7 @@ void test_vanishing_source() {
             error = "cannot read " + src;
             return false;
         };
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs (2)");
         const MoveState s = mover.state();
         check(s.state == "failed" && s.error == "sub/a.safetensors is gone from " + e.from_loras.string() + ".",
@@ -532,7 +547,7 @@ void test_cancel() {
         error = "stopped";
         return false;
     };
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     std::string error;
     check(mover.start("console", "ext1", e.roots, error), "started");
     check(wait_until([&] { return entered.load(); }), "the slow put began");
@@ -566,7 +581,7 @@ void test_cancel() {
         }
         return true;
     };
-    ModelMover m2(h);
+    ModelMover m2(h, 0);
     check(m2.start("console", "ext1", e2.roots, error), "started (2)");
     check(wait_until([&] { return in_standby.load(); }), "in standby");
     check(m2.state().state == "preparing", "preparing");
@@ -589,7 +604,7 @@ void test_cancel() {
         return false;
     };
     {
-        ModelMover m3(e3.hooks());
+        ModelMover m3(e3.hooks(), 0);
         check(m3.start("console", "ext1", e3.roots, error), "started (3)");
         check(wait_until([&] { return entered3.load(); }), "slow put began (3)");
     }  // ~ModelMover
@@ -601,7 +616,7 @@ void test_commit() {
     write(e.from_models / "a.gguf", bytes_of('a', 100));
     write(e.from_loras / "l.safetensors", bytes_of('l', 10));
     e.commit_ok = false;
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     check(e.run(mover), "runs");
     MoveState s = mover.state();
     check(s.state == "failed" && s.error == "storage.txt cannot be written." && e.commits == 1, "failed: " + move_state_json(s));
@@ -634,7 +649,7 @@ void test_fat32_hint() {
             error = "cannot write: File too large";
             return false;
         };
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs");
         const MoveState s = mover.state();
         check(s.state == "failed" && s.error == "cannot write: File too large" + hint, "the FAT32 hint: " + s.error);
@@ -648,7 +663,7 @@ void test_fat32_hint() {
             error = "cannot write: disk error";
             return false;
         };
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs (2)");
         check(mover.state().error == "cannot write: disk error", "below 4 GB: no hint: " + mover.state().error);
     }
@@ -661,7 +676,7 @@ void test_fat32_hint() {
             error = "";  // a sink that says nothing
             return false;
         };
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs (3)");
         check(mover.state().error == "The copy of models/a.gguf failed." + hint, "no message from the sink: " + mover.state().error);
     }
@@ -672,7 +687,7 @@ void test_hooks_failing() {
         Env e("standby");
         write(e.from_models / "a.gguf", bytes_of('a', 100));
         e.enter_ok = false;
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs");
         const MoveState s = mover.state();
         check(s.state == "failed" && s.error == "The model is busy.", "failed: " + move_state_json(s));
@@ -683,7 +698,7 @@ void test_hooks_failing() {
         Env e("nosink");
         write(e.from_models / "a.gguf", bytes_of('a', 100));
         e.no_sink = true;
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs (2)");
         check(mover.state().state == "failed" && mover.state().error == "no drive" && e.leave == 1 && e.commits == 0,
               "no sink: failed: " + move_state_json(mover.state()));
@@ -691,7 +706,7 @@ void test_hooks_failing() {
     {
         // nothing to move: the roots are not there
         Env e("nothing");
-        ModelMover mover(e.hooks());
+        ModelMover mover(e.hooks(), 0);
         check(e.run(mover), "runs (3)");
         const MoveState s = mover.state();
         check(s.state == "done" && s.files_total == 0 && s.files_done == 0 && e.commits == 1 && e.commit_to == "ext1",
@@ -704,7 +719,7 @@ void test_hooks_failing() {
         write(e.from_models / "a.gguf", bytes_of('a', 100));
         MoveHooks h;
         h.make_sink = [&e](std::string &) -> std::unique_ptr<MoveSink> { return std::make_unique<TestSink>(e.puts); };
-        ModelMover mover(h);
+        ModelMover mover(h, 0);
         check(e.run(mover) && mover.state().state == "done" && files_under(e.to_models) == 1, "only make_sink set");
     }
 }
@@ -721,7 +736,7 @@ void test_delete_warning() {
         }
         return std::nullopt;
     };
-    ModelMover mover(e.hooks());
+    ModelMover mover(e.hooks(), 0);
     check(e.run(mover), "runs");
     const MoveState s = mover.state();
     check(s.state == "done" && s.error.empty() && e.commits == 1, "still done: " + move_state_json(s));
@@ -766,7 +781,7 @@ void test_refused_starts() {
           "the files are where they were");
 
     MoveHooks nosink;
-    ModelMover m2(nosink);
+    ModelMover m2(nosink, 0);
     check(!m2.start("console", "ext1", e.roots, error), "no make_sink");
 
     // /a and /ab are not nested
@@ -809,6 +824,7 @@ int main() {
     test_refused_starts();
     test_full_move();
     test_skip_and_overwrite();
+    test_small_files_copied_again();
     test_space();
     test_failing_sink();
     test_vanishing_source();

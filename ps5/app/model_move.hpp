@@ -71,6 +71,10 @@ class MoveSink {
 };
 
 constexpr size_t kMoveBlock = 8u * 1024 * 1024;
+// A file on the destination with the source's size counts as copied (an earlier
+// move that stopped) only from this size on. A smaller one (an info file, a
+// preview) is copied again: it may have been changed in between, to the same length.
+constexpr uint64_t kMoveSkipMin = 16ull * 1024 * 1024;
 
 inline std::string mm_errno_text() {
     return std::strerror(errno);
@@ -384,7 +388,8 @@ inline bool mm_overlap(const std::string & a_in, const std::string & b_in) {
 
 class ModelMover {
   public:
-    explicit ModelMover(MoveHooks hooks) : hooks_(std::move(hooks)) {}
+    // skip_min: kMoveSkipMin; the tests pass 0.
+    explicit ModelMover(MoveHooks hooks, uint64_t skip_min = kMoveSkipMin) : hooks_(std::move(hooks)), skip_min_(skip_min) {}
     // Asks a running move to stop and waits for it.
     ~ModelMover() {
         stop_ = true;
@@ -621,7 +626,7 @@ class ModelMover {
         for (Item & item : items) {
             item.dst = mm_trim_slash(roots.to[item.root]) + "/" + item.rel;
             uint64_t have = 0;
-            item.skip     = sink->size(item.dst, have) && have == item.size;
+            item.skip     = item.size >= skip_min_ && sink->size(item.dst, have) && have == item.size;
             if (item.skip) {
                 skipped++;
             } else {
@@ -793,6 +798,7 @@ class ModelMover {
     }
 
     MoveHooks                               hooks_;
+    uint64_t                                skip_min_;
     mutable std::mutex                      m_;
     std::thread                             thread_;
     bool                                    running_ = false;  // guarded by m_

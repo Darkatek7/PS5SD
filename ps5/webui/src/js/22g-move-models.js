@@ -104,7 +104,20 @@
     var d = stor.data, u = d.used || {}, need = movedBytes(), free = storDrive(id) ? storDrive(id).free : null;
     dlgFor = { move: id };
     dlgFrom = document.activeElement;
-    text($('dlg-title'), 'Move the models and LoRAs to ' + driveName(id) + '?');
+    var gone = d.models_on.there === false;
+    text($('dlg-title'), (gone ? 'Use ' : 'Move the models and LoRAs to ') + driveName(id) + '?');
+    if (gone) {
+      text($('dlg-body'), 'The drive ' + d.models_on.drive + ' is not there, so nothing is copied. From now on the app uses the folders PS5SD/models ' +
+        'and PS5SD/loras on ' + driveName(id) + '. The models on ' + d.models_on.drive + ' stay on it: plug it in later and move to it again to use them.');
+      $('dlg-body').style.whiteSpace = 'pre-line';
+      $('dlg-ok').className = 'on';
+      $('dlg-ok').disabled = false;
+      $('dlg-cancel').disabled = false;
+      text($('dlg-ok'), 'Use it');
+      show('dlg', true, 'flex');
+      $('dlg-cancel').focus();
+      return;
+    }
     var lines = ['Moves ' + bytes(need) + ' (' + bytes(u.models) + ' of models, ' + bytes(u.loras) + ' of LoRAs) from ' + driveName(d.models_on.drive) + '.'];
     if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
     var to = storDrive(id), rate = to ? MOVE_RATE[to.kind] : 0;
@@ -169,7 +182,7 @@
     $('st-where').className = 'stline' + (mo.there === false ? ' low' : '');
     show('st-gone', mo.there === false);
     if (mo.there === false) {
-      text($('st-gone'), 'The drive with the models and LoRAs (' + mo.drive + ') is not there. Plug it in (or check the extended storage) and press Refresh. The models stay hidden until then.');
+      text($('st-gone'), 'The drive with the models and LoRAs (' + mo.drive + ') is not there. Plug it in (or check the extended storage) and press Refresh. The models stay hidden until then. To give that drive up, move them to another one below: nothing is copied then, and the app uses that drive\'s folders.');
     }
     clear(box);
     for (var i = 0; i < list.length; i++) {
@@ -181,13 +194,15 @@
         head.appendChild(el('span', '', nm.charAt(0).toUpperCase() + nm.slice(1)));
         head.appendChild(el('span', '', typeof u.free === 'number' ? bytes(u.free) + ' free' : ''));
         row.appendChild(head);
-        var b = actionButton('Move models and LoRAs here', function () { askMove(u.id); });
+        var b = actionButton(mo.there === false ? 'Use this drive instead' : 'Move models and LoRAs here', function () { askMove(u.id); });
+        // only a warning: files that are on the drive already (an earlier move that stopped) need no room,
+        // and the app checks what is left to copy
         var why = '';
-        if (mo.there === false) why = 'Plug in the drive that holds them first.';
-        else if (typeof u.free === 'number' && u.free < need + MOVE_ROOM) {
-          why = 'Not enough space: the move needs ' + bytes(need + MOVE_ROOM) + ' (the files and 1 GB more), ' + bytes(u.free) + ' are free.';
+        if (mo.there !== false && typeof u.free === 'number' && u.free < need + MOVE_ROOM) {
+          why = 'This may not fit: all of them need ' + bytes(need + MOVE_ROOM) + ' (the files and 1 GB more), ' + bytes(u.free) +
+            ' are free. Files that are there already from a move that stopped are not copied again.';
         }
-        b.disabled = run || !!why;
+        b.disabled = run;
         row.appendChild(b);
         if (why) row.appendChild(el('div', 'cpline bad', why));
         box.appendChild(row);

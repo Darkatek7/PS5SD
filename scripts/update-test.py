@@ -39,8 +39,10 @@ API = "http://%s:7860" % HOST
 DATA = "/data/PS5SD"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TITLE = os.path.join(ROOT, "build", "app-ps5", "title", "PPSA99576")
+# storage.txt (1.9.0): where the models are. A release before 1.9.0 reads them only from /data/PS5SD/models,
+# so the test needs the SDXL file there.
 SAVED = ["model.txt", "server-args.txt", "env.txt", "settings.json", "api-key.txt", "downloads.json",
-         "outputs/.labels.json"]
+         "outputs/.labels.json", "storage.txt"]
 SAVED_DIRS = ["presets", "presets-backup"]
 SDXL_FILE = "stable-diffusion-xl-base-1.0-Q8_0.gguf"
 # On Windows "bash" is WSL's; ps5sd-app.sh runs in Git Bash.
