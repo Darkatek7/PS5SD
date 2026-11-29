@@ -47,7 +47,7 @@ assert len(description) <= 200, len(description)
 record = {
     "titleid": tid,
     "name": "PS5SD",
-    "kind": "app",
+    "kind": "tool",  # the catalog lists AI apps as tools (upstream #1512)
     "category": "ai",
     "description": description,
     "license": "GPL-3.0",
