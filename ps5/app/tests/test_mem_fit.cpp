@@ -114,6 +114,10 @@ void test_verdicts() {
     q = query("SDXL", 1024, 1024);
     q.other_model_before = true;
     is(q, "fits", "SDXL 1024 after another model");
+    q = query("Anima", 1536, 1536);
+    q.largest_ok = 1024 * 1024;
+    is(q, "fits", "Anima 1536 after 1024 (1.10.0)");
+    is(query("Anima", 2048, 2048), "tight", "Anima 2048, not measured");
     q = query("FLUX.3 Klein", 1024, 1024);
     q.other_model_before = true;
     is(q, "fits", "FLUX.3 Klein 1024 after another model (1.8.4, Q4_K and Q6_K)");

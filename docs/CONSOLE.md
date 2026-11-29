@@ -1850,3 +1850,33 @@ A local build of 1.9.0 (the move), on the same day, with Krea 2 Turbo loaded. `P
   file ran. After an upload that the client cut off at 200 MB, no part of it was left, and a move started. During
   a move, a switch, a download, an upload, a LoRA delete and a note in a model's info were refused (409).
 - Not tested: a USB drive as the target. The only one plugged in holds other files.
+
+## Anima (2026-11-29)
+
+A local build of 1.10.0 (eboot.bin `148e4fb1`), the models on the M.2 (`/mnt/ext1`). Anima in Q8_0
+(vanes430's Turbo v1.1, E-stick's Aesthetic v1.1, Abiray's Base v1.0, 2.24 GB each) with mradermacher's
+Qwen3 0.6B Base Q8_0 (0.64 GB) and circlestone-labs' Qwen-Image VAE (0.25 GB), decoded in 512 px tiles. The
+catalog's entries downloaded 3.13 GB in 65 s, then 2.24 GB in 45 s each.
+
+| Run | Steps, CFG | Time | A step | Pool free after it |
+|---|---|---|---|---|
+| Turbo, 1024x1024, first after the switch | 10, 1 | 38 s | 2.54 s | 7.35 of 11.44 GiB |
+| Turbo, 1024x1024, warm | 10, 1 | 36 s | 2.54 s | 7.35 GiB |
+| Turbo, 1536x1536 | 10, 1 | 104 s | 7.65 s | 6.80 GiB |
+| Turbo, 832x1216 | 10, 1 | 34 s | 2.72 s | 6.80 GiB |
+| Aesthetic, 1024x1024 | 30, 4.5 | 166 s, then 162 s | 5.1 s | 6.36 GiB |
+| Base, 1024x1024, euler | 30, 4.5 | 166 s | 5.1 s | 6.36 GiB |
+| Base, 1024x1024, er_sde | 30, 4.5 | 162 s | 5.1 s | 6.36 GiB |
+| Base with a Turbo LoRA (149 MB), 1024x1024 | 10, 1 | 40 s | 2.90 s | 6.36 GiB |
+| Aesthetic with `--cache-mode spectrum`, 1024x1024 | 30, 4.5 | 84 s | 16 of 30 skipped | 6.36 GiB |
+
+- A switch to Anima answered in 2 s; the weights load with the first image (the text encoder in 0.7 s, the
+  model in 1.6 s). The VAE decodes 1024x1024 in 9 s and 1536x1536 in 25 s.
+- The CPU heap peaked at 1.04 GiB, with the LoRA.
+- The LoRA (Civitai's "Anima Turbo LoRA", PEFT names) was told as `Anima`, and all of its 1016 tensors were
+  applied at runtime. Before 1.10.0 an Anima model or LoRA was told as `Wan`.
+- With Spectrum the picture kept its layout but was softer and had less contrast, so the catalog's presets
+  run without it.
+- The 1.10.0 release build (eboot.bin `84529280`), the same day: the catalog showed the three entries as
+  installed, `POST /ps5sd/v1/app/fit` answered `fits` for 1536x1536 and `tight` for 2048x2048, and Turbo drew
+  1024x1024 in 38 s right after the switch.

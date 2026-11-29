@@ -38,6 +38,9 @@ const Limit kLimits[] = {
     // 0.7 was Q6_K after Q4_K, before buffers of several blocks (patches/mesa/0010)
     { "FLUX.3 Klein", px(1024, 1024), px(1536, 1536), px(1024, 1024), "1024x1024" },
     { "Z-Image", px(1536, 1536), 0, px(1024, 1024), "1536x1536" },
+    // 1.10.0: Turbo Q8_0 with Qwen3 0.6B, 1536x1536 after two runs at 1024 (6.8 GiB left in one block); the
+    // model's card names 1536 as its largest size
+    { "Anima", px(1536, 1536), 0, px(1536, 1536), "1536x1536" },
     // 0.9.18: xinsir's Canny ControlNet (2.4 GB more weights, more CPU heap): 1024 with the hires fix to
     // 1536x1536 ran after 1024; 2048x2048 ran the CPU heap out after it
     { "SDXL + ControlNet", px(1536, 1536), 0, px(1536, 1536), "1536x1536" },

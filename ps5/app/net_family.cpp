@@ -283,7 +283,7 @@ bool read_net_tensors(const std::string & path, std::vector<NetTensor> & out, Co
 std::string net_family_of(const std::vector<NetTensor> & tensors) {
     int     flux_double = 0, flux_single = 0;  // the highest block index + 1
     bool    flux3 = false, bfl_double = false, sd3 = false, wan = false, zimage = false, unet = false, moss = false,
-            krea2 = false;
+            krea2 = false, anima = false;
     int64_t hidden = 0, mlp = 0, linear1 = 0, wan_dim = 0, context = 0;
     for (const NetTensor & t : tensors) {
         const Key key = key_of(t.name);
@@ -324,6 +324,13 @@ std::string net_family_of(const std::vector<NetTensor> & tensors) {
         // Krea 2: its text fusion (txtfusion.*, diffusers: text_fusion.*) and its blocks' attention (attn.wq ...)
         if (starts(k, "txtfusion.") || starts(k, "text.fusion.") || starts(rest, "attn.wq") || starts(rest, "attn.wk")) {
             krea2 = true;
+        }
+        // Anima (Cosmos-Predict2's blocks): q_proj / output_proj where Wan has q / o, mlp.layer1, and the
+        // adapter in front of them that reads the LLM's states
+        if (starts(rest, "self.attn.q.proj") || starts(rest, "self.attn.output.proj") ||
+            starts(rest, "cross.attn.q.proj") || starts(rest, "cross.attn.output.proj") || starts(rest, "mlp.layer") ||
+            starts(rest, "adaln.modulation") || starts(k, "llm.adapter.")) {
+            anima = true;
         }
         if (starts(rest, "self.attn") || starts(rest, "cross.attn") || starts(rest, "ffn")) {
             wan = true;
@@ -378,6 +385,9 @@ std::string net_family_of(const std::vector<NetTensor> & tensors) {
     }
     if (sd3) {
         return "SD 3";
+    }
+    if (anima) {
+        return "Anima";
     }
     if (wan) {
         return wan_dim == 1536 ? "Wan 1.3B" : wan_dim == 3072 ? "Wan 5B" : wan_dim == 5120 ? "Wan 14B" : "Wan";

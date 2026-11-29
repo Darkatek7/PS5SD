@@ -341,7 +341,7 @@ apart, and still silent) or `no ELF loader`. Without it those
 - `control_net` is the file name of the preset's `--control-net` (see [MODELS.md](MODELS.md#controlnet)), or `""`.
 - `family` is the network the entry runs, read from the tensor names and shapes of its diffusion model
   (not from its name or metadata): `FLUX.1`, `FLUX.2 Klein 4B`, `FLUX.2 Klein 9B`, `FLUX.2 Dev`, `FLUX.3 Klein`,
-  `SDXL`, `SD 2.1`, `SD 1.5`, `SD 3`, `Wan 1.3B`, `Wan 5B`, `Wan 14B`, `Z-Image`, `MOSS-Image`, `Krea 2`; `FLUX`, `FLUX.2` or `Wan` when only the
+  `SDXL`, `SD 2.1`, `SD 1.5`, `SD 3`, `Wan 1.3B`, `Wan 5B`, `Wan 14B`, `Z-Image`, `MOSS-Image`, `Krea 2`, `Anima` (since 1.10.0); `FLUX`, `FLUX.2` or `Wan` when only the
   kind can be told, `""` when nothing can (a `.ckpt`). A LoRA's `family` (`/ps5sd/v1/app/loras`) uses the same names: a
   LoRA works on a model of the same family.
 - `model_file` is the file name of the entry's main model file: its diffusion model, else its checkpoint.

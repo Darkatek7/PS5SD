@@ -89,6 +89,7 @@
     if (/flux/.test(s)) return 'FLUX';
     if (/krea/.test(s)) return 'Krea 2';  // after FLUX: FLUX.1 Krea is a FLUX.1
     if (/z[-_ ]?image/.test(s)) return 'Z-Image';
+    if (/\banima\b|anima[-_ ](turbo|base|aesthetic|preview)/.test(s)) return 'Anima';  // not Animagine (SDXL)
     if (/wan/.test(s)) return 'Wan';
     if (/sd ?3|sd_3|stable-diffusion-3/.test(s)) return 'SD 3';
     if (/xl|pony|ilust|illust|juggernaut|animagine/.test(s)) return 'SDXL';

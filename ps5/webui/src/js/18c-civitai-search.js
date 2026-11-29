@@ -4,7 +4,7 @@
   // console's downloader as a link: https://civitai.com/api/download/models/<version>.
   var CIV = 'https://civitai.com';
   var CV_BASES = ['SD 1.5', 'SDXL 1.0', 'Pony', 'Illustrious', 'NoobAI', 'Flux.1 D', 'Flux.1 S', 'Flux.2 Klein 4B',
-    'Flux.2 Klein 9B', 'Flux.3 Klein', 'ZImageTurbo', 'ZImageBase', 'Qwen', 'Chroma', 'Krea 2', 'MOSS Image',
+    'Flux.2 Klein 9B', 'Flux.3 Klein', 'ZImageTurbo', 'ZImageBase', 'Qwen', 'Chroma', 'Krea 2', 'MOSS Image', 'Anima',
     'Wan Video 1.3B t2v', 'Wan Video 2.2 TI2V-5B'];
   var CV_MATURE = 4;  // an image of this level (R) or above is blurred until it is clicked
   // ticket: the newest search (older answers are dropped); base: the search's address without a cursor;
@@ -52,6 +52,7 @@
     if (fam === 'FLUX.2 Klein 4B') return 'Flux.2 Klein 4B';
     if (fam === 'FLUX.2 Klein 9B') return 'Flux.2 Klein 9B';
     if (fam === 'FLUX.3 Klein') return 'Flux.3 Klein';
+    if (fam === 'Anima') return 'Anima';
     if (fam === 'Z-Image') return /base/.test(n) && !/turbo/.test(n) ? 'ZImageBase' : 'ZImageTurbo';
     if (fam === 'Wan 1.3B') return 'Wan Video 1.3B t2v';
     if (fam === 'Wan 5B') return 'Wan Video 2.2 TI2V-5B';

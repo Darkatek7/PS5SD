@@ -179,6 +179,26 @@ void test_others() {
     moss_model.push_back({ "blocks.0.proj.qkv.weight", { 9216, 3072 } });
     is(moss_model, "MOSS-Image", "MOSS-Image model");
 
+    // Anima: the model (circlestone-labs' names), a LoRA with the adapter's layers and one without them
+    T anima_model;
+    anima_model.push_back({ "model.diffusion_model.blocks.0.self_attn.q_proj.weight", { 2048, 2048 } });
+    anima_model.push_back({ "model.diffusion_model.blocks.0.cross_attn.k_proj.weight", { 2048, 1024 } });
+    anima_model.push_back({ "model.diffusion_model.blocks.0.mlp.layer1.weight", { 8192, 2048 } });
+    anima_model.push_back({ "model.diffusion_model.llm_adapter.blocks.0.cross_attn.q_proj.weight", { 1024, 1024 } });
+    is(anima_model, "Anima", "Anima model");
+    T anima_lora;
+    for (int i = 0; i < 2; i++) {
+        lora(anima_lora, "diffusion_model.blocks." + std::to_string(i) + ".self_attn.q_proj", 2048, 2048, ".lora_A.weight",
+             ".lora_B.weight");
+        lora(anima_lora, "diffusion_model.blocks." + std::to_string(i) + ".mlp.layer1", 2048, 8192, ".lora_A.weight",
+             ".lora_B.weight");
+    }
+    lora(anima_lora, "diffusion_model.llm_adapter.blocks.0.self_attn.q_proj", 1024, 1024, ".lora_A.weight", ".lora_B.weight");
+    is(anima_lora, "Anima", "Anima LoRA");
+    T anima_kohya;
+    lora(anima_kohya, "lora_unet_blocks_3_cross_attn_output_proj", 2048, 2048);
+    is(anima_kohya, "Anima", "Anima LoRA, kohya underscores");
+
     // Krea 2: the model (realrebelai's GGUF and Comfy-Org's safetensors have the same names) and a kohya LoRA
     T krea2;
     krea2.push_back({ "first.weight", { 3072, 64 } });

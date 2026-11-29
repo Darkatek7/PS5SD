@@ -24,6 +24,8 @@
 // SDXL Q8_0 with the Canny ControlNet (2.5 GB more) left 2.7 GiB free after a 1024x1024 image.
 // MOSS-Image (Q4_0 or Q4_K) with Qwen3.5 9B Q4_K_M and the FLUX.2 VAE is 9.4 GB and left 2.1 GiB in one
 // block after a 1024x1024 image (2026-11-21).
+// Anima (Q8_0) with Qwen3 0.6B Base Q8_0 and the Qwen-Image VAE is 3.1 GB and left 7.4 GiB
+// free after a 1024x1024 image, 6.8 GiB after 1536x1536 (2026-11-29).
 //
 // Included by download_core.cpp only.
 //
@@ -66,6 +68,16 @@ namespace catalog_data {
 #define PS5SD_MOSS_TOKENIZER                                                                              \
     { "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/tokenizer/tokenizer.json",        \
       "tokenizers/qwen3.5-tokenizer.json", 19989325ull, 0 }
+
+// Anima's text encoder, Qwen3 0.6B Base (mradermacher's Q8_0 of Qwen's weights), and its VAE, the
+// Qwen-Image VAE from circlestone-labs' repository.
+#define PS5SD_ANIMA_LLM                                                                                   \
+    { "https://huggingface.co/mradermacher/Qwen3-0.6B-Base-GGUF/resolve/main/Qwen3-0.6B-Base.Q8_0.gguf",  \
+      "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf", 639447232ull, 0 }
+#define PS5SD_ANIMA_VAE                                                                                   \
+    { "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/"                       \
+      "qwen_image_vae.safetensors",                                                                       \
+      "vae/qwen_image_vae.safetensors", 253806246ull, 0 }
 
 // Presets that an older PS5SD wrote for a catalog entry, byte for byte as it wrote them.
 // update_catalog_presets gives such a preset the entry's current text; one that someone changed
@@ -490,6 +502,81 @@ inline std::vector<CatalogEntry> entries() {
             "",
         },
         {
+            "anima-turbo",
+            "Anima Turbo (Q8_0)",
+            "Anime and illustration in 10 steps at CFG 1, about 36 s an image at 1024x1024. Reads Danbooru tags, "
+            "plain sentences and both mixed. Non-commercial licence (CircleStone Labs); the pictures are yours. 3.1 GB.",
+            {
+                { "https://huggingface.co/vanes430/Anima-Turbo-V1.1-GGUF/resolve/main/anima-turbo-v1.1-Q8_0.gguf",
+                  "diffusion_models/anima-turbo-v1.1-Q8_0.gguf", 2239471744ull, 0 },
+                PS5SD_ANIMA_LLM,
+                PS5SD_ANIMA_VAE,
+            },
+            "# name: Anima Turbo (Q8_0)\n"
+            "# defaults: steps=10 cfg=1 width=1024 height=1024 sampler=euler\n"
+            "--diffusion-model\n"
+            "diffusion_models/anima-turbo-v1.1-Q8_0.gguf\n"
+            "--llm\n"
+            "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf\n"
+            "--vae\n"
+            "vae/qwen_image_vae.safetensors\n"
+            "--vae-tiling\n"
+            "--vae-tile-size\n"
+            "512\n",
+            true,
+            "anime and illustration",
+        },
+        {
+            "anima-aesthetic",
+            "Anima Aesthetic (Q8_0)",
+            "Anima tuned for a finished art style, with CFG 4.5 and a negative prompt: about 2 min 45 s an image at "
+            "1024x1024 in 30 steps. Non-commercial licence (CircleStone Labs). 3.1 GB.",
+            {
+                { "https://huggingface.co/E-stick/anima-aesthetic-v1.1-GGUF/resolve/main/anima-aesthetic-v1.1-Q8_0.gguf",
+                  "diffusion_models/anima-aesthetic-v1.1-Q8_0.gguf", 2239471744ull, 0 },
+                PS5SD_ANIMA_LLM,
+                PS5SD_ANIMA_VAE,
+            },
+            "# name: Anima Aesthetic (Q8_0)\n"
+            "# defaults: steps=30 cfg=4.5 width=1024 height=1024 sampler=euler\n"
+            "--diffusion-model\n"
+            "diffusion_models/anima-aesthetic-v1.1-Q8_0.gguf\n"
+            "--llm\n"
+            "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf\n"
+            "--vae\n"
+            "vae/qwen_image_vae.safetensors\n"
+            "--vae-tiling\n"
+            "--vae-tile-size\n"
+            "512\n",
+            false,
+            "",
+        },
+        {
+            "anima-base",
+            "Anima Base (Q8_0)",
+            "Anima as it was trained, the one LoRAs are made for: a plain style that follows artist and quality tags. "
+            "CFG 4.5, 30 steps, about 2 min 45 s an image at 1024x1024. Non-commercial licence (CircleStone Labs). 3.1 GB.",
+            {
+                { "https://huggingface.co/Abiray/Anima-base-v1.0-GGUF/resolve/main/anima-base-v1.0-Q8_0.gguf",
+                  "diffusion_models/anima-base-v1.0-Q8_0.gguf", 2239471744ull, 0 },
+                PS5SD_ANIMA_LLM,
+                PS5SD_ANIMA_VAE,
+            },
+            "# name: Anima Base (Q8_0)\n"
+            "# defaults: steps=30 cfg=4.5 width=1024 height=1024 sampler=euler\n"
+            "--diffusion-model\n"
+            "diffusion_models/anima-base-v1.0-Q8_0.gguf\n"
+            "--llm\n"
+            "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf\n"
+            "--vae\n"
+            "vae/qwen_image_vae.safetensors\n"
+            "--vae-tiling\n"
+            "--vae-tile-size\n"
+            "512\n",
+            false,
+            "",
+        },
+        {
             "sdxl-base",
             "SDXL Base 1.0 (Q8_0)",
             "SDXL already in Q8_0 (gpustack's GGUF), with the fp16-fix VAE; loads faster than the full one. About 27 s an image. 5.4 GB.",
@@ -737,6 +824,8 @@ inline std::vector<CatalogEntry> entries() {
 #undef PS5SD_KLEIN_VAE
 #undef PS5SD_QWEN35_9B
 #undef PS5SD_MOSS_TOKENIZER
+#undef PS5SD_ANIMA_LLM
+#undef PS5SD_ANIMA_VAE
 
 }  // namespace catalog_data
 }  // namespace ps5sd

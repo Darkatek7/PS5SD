@@ -14,6 +14,7 @@
 //   Z-Image          layers.N with noise_refiner / context_refiner, or layers.N.attention
 //   MOSS-Image       blocks.N.proj.ffn_up_gate, shared_block_modulation
 //   Krea 2           txtfusion.*, blocks.N.attn.wq
+//   Anima            blocks.N.self_attn.q_proj, blocks.N.mlp.layer1, llm_adapter.*
 //
 // A checkpoint and a LoRA give the same label, so "this LoRA fits this model"
 // is the two labels being equal. "" when it cannot be told (a LoRA for the

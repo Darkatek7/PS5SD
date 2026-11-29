@@ -327,12 +327,25 @@ int main() {
                       "per-file installed");
             }
         }
-        check(featured == 8 && find_catalog("sdxl-full")->featured && find_catalog("z-image-turbo")->featured &&
+        check(featured == 9 && find_catalog("sdxl-full")->featured && find_catalog("z-image-turbo")->featured &&
                   find_catalog("wan21-t2v-1.3b")->featured && find_catalog("flux2-klein-4b")->featured &&
                   find_catalog("flux2-klein-9b")->featured && find_catalog("wan22-ti2v-5b")->featured &&
-                  find_catalog("moss-image-4step")->featured,
-              "SDXL full, Klein Q4, FLUX.2 Klein 4B and 9B, Z-Image Turbo, MOSS-Image 4-step, Wan 2.1 and Wan 2.2 "
-              "TI2V are featured");
+                  find_catalog("moss-image-4step")->featured && find_catalog("anima-turbo")->featured,
+              "SDXL full, Klein Q4, FLUX.2 Klein 4B and 9B, Z-Image Turbo, MOSS-Image 4-step, Anima Turbo, Wan 2.1 "
+              "and Wan 2.2 TI2V are featured");
+        for (const char * id : { "anima-turbo", "anima-aesthetic", "anima-base" }) {
+            const CatalogEntry * a = find_catalog(id);
+            check(a != nullptr && a->files.size() == 3 &&
+                      std::string(a->files[1].dest) == "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf" &&
+                      std::string(a->files[2].dest) == "vae/qwen_image_vae.safetensors" &&
+                      std::string(a->preset).find(std::string("--diffusion-model\n") + a->files[0].dest + "\n") !=
+                          std::string::npos &&
+                      std::string(a->preset).find("--llm\ntext_encoders/Qwen3-0.6B-Base.Q8_0.gguf\n") != std::string::npos,
+                  "Anima: its model, Qwen3 0.6B Base and the Qwen-Image VAE");
+        }
+        check(std::string(find_catalog("anima-turbo")->preset).find("steps=10 cfg=1 ") != std::string::npos &&
+                  std::string(find_catalog("anima-base")->preset).find("steps=30 cfg=4.5 ") != std::string::npos,
+              "Anima Turbo runs at CFG 1, the base with guidance");
         const CatalogEntry * k9 = find_catalog("flux2-klein-9b");
         check(k9 != nullptr && k9->files.size() == 3 &&
                   std::string(k9->files[1].dest) == "text_encoders/Qwen3-8B-Q4_K_M.gguf" &&

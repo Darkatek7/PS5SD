@@ -6,7 +6,7 @@ PS5SD runs the models stable-diffusion.cpp supports:
 - SD 3.x;
 - FLUX.1, FLUX.2 and FLUX.3 Klein;
 - Wan 2.1 and Wan 2.2 TI2V 5B, for short videos (the second also from a picture); see **Video** below;
-- Z-Image, MOSS-Image (see **MOSS-Image** below), Qwen-Image, Krea 2 (see **Krea 2 Turbo** below) and others; see stable-diffusion.cpp's [docs](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs).
+- Z-Image, MOSS-Image (see **MOSS-Image** below), Anima (see **Anima** below), Qwen-Image, Krea 2 (see **Krea 2 Turbo** below) and others; see stable-diffusion.cpp's [docs](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs).
 
 It reads `.safetensors`, `.gguf`, `.ckpt` and `.sft` files. Everything lives under `/data/PS5SD` on the console:
 
@@ -289,6 +289,40 @@ Both use Qwen3.5 9B as the text encoder, its tokenizer (`--tokenizer`, a `.json`
 `/data/PS5SD/models/tokenizers`) and the FLUX.2 VAE, which FLUX.2 Klein from the catalog has too. Each is
 9.4 GB, of which the two share 6 GB. Sizes are multiples of 16. MOSS-Image LoRAs (on Civitai as base model
 "MOSS Image") work with both.
+
+### Anima
+
+Anima (CircleStone Labs and Comfy Org, 2 billion parameters) draws anime and illustration, not photos. It
+reads Danbooru tags, plain sentences and both mixed. The catalog has it three times, under **Get more**:
+
+- **Anima Turbo (Q8_0)** (featured): 10 steps at CFG 1. 1024×1024 takes about 36 s, 1536×1536 about 1 min
+  45 s. Start with this one.
+- **Anima Aesthetic (Q8_0)**: tuned for a finished art style, at CFG 4.5 with a negative prompt. 30 steps at
+  1024×1024 take about 2 min 45 s.
+- **Anima Base (Q8_0)**: the model as it was trained, with a plain style that follows artist and quality
+  tags. LoRAs are trained on this one. The same settings and time as Aesthetic.
+
+All three use Qwen3 0.6B Base as the text encoder (`--llm`) and the Qwen-Image VAE. Each is 3.1 GB, of which
+they share 0.9 GB. Sizes from 512×512 to 1536×1536 work.
+
+Prompts, from the model's [card](https://huggingface.co/circlestone-labs/Anima):
+
+- Tags are lower case with spaces, not underscores: `1girl, silver hair, red scarf`.
+- Turbo and Base like a start such as `masterpiece, best quality, score_7, safe, `. Aesthetic needs no
+  quality tags.
+- A negative prompt for Aesthetic and Base: `worst quality, low quality, score_1, score_2, score_3, artist
+  name, blurry, jpeg artifacts`. Turbo runs at CFG 1 and takes none.
+- An artist tag needs `@` in front: `@name`.
+- A weight needs to be higher than with SDXL: `(chibi:2)`.
+
+Anima LoRAs (on Civitai as base model "Anima") work with all three; PS5SD tells them by their tensors. A
+Turbo LoRA on Anima Base ran 10 steps at CFG 1 in 40 s.
+
+`--cache-mode spectrum` halves the time of Aesthetic and Base (84 s instead of 164 s), but the picture was
+softer and had less contrast, so the presets do not use it.
+
+The licence is CircleStone Labs' non-commercial one: the model may not be sold or hosted for money. The
+pictures it makes are yours, also to sell.
 
 ### Saved presets: a model with your settings
 

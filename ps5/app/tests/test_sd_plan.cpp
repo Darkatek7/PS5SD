@@ -515,6 +515,15 @@ void test_dit_families() {
     std::vector<T> ovis = { { kDm + "double_blocks.0.img_mlp.gate_proj.weight", { 3072, 3072 } }, fat_gib("x", 1.0) };
     p = plan_of(llm_input(write_safetensors("ovis_image.safetensors", ovis)));
     CHECK(p.ok && p.family == Family::OtherImage && p.sd_version == "Ovis Image" && p.settings.cfg_scale == 5.0f);
+
+    // Anima: its card's settings; the name tells Turbo from the base.
+    std::vector<T> anima = { { kDm + "llm_adapter.blocks.0.cross_attn.q_proj.weight", { 1024, 1024 } },
+                             { kDm + "blocks.0.self_attn.q_proj.weight", { 2048, 2048 } }, fat_gib("x", 2.0) };
+    p = plan_of(llm_input(write_safetensors("anima-base-v1.0.safetensors", anima)));
+    CHECK(p.ok && p.family == Family::OtherImage && p.sd_version == "Anima" && p.settings.steps == 30 &&
+          p.settings.cfg_scale == 4.5f && !p.distilled);
+    p = plan_of(llm_input(write_safetensors("anima-turbo-v1.1.safetensors", anima)));
+    CHECK(p.ok && p.sd_version == "Anima" && p.settings.steps == 10 && p.settings.cfg_scale == 1.0f && p.distilled);
 }
 
 void test_name_fallback() {

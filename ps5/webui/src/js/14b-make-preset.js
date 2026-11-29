@@ -23,6 +23,9 @@
     'Krea 2': { def: 'steps=8 cfg=1 width=1024 height=1024 sampler=euler', opts: [
       ['--llm', /qwen3.?vl.?4b/i, 'text_encoders/Qwen3VL-4B-Instruct-Q4_K_M.gguf', 'FLUX.3 Image Klein'],
       ['--vae', /wan.?2\.?1.?vae/i, 'vae/wan_2.1_vae.safetensors', 'Wan 2.1 T2V 1.3B']], extra: ['--vae-tiling', '--vae-tile-size', '512'] },
+    'Anima': { def: 'steps=30 cfg=4.5 width=1024 height=1024 sampler=euler', fast: 'steps=10 cfg=1 width=1024 height=1024 sampler=euler', opts: [
+      ['--llm', /qwen.?3.?0?\.?6b/i, 'text_encoders/Qwen3-0.6B-Base.Q8_0.gguf', 'Anima Turbo'],
+      ['--vae', /qwen.?image.?vae/i, 'vae/qwen_image_vae.safetensors', 'Anima Turbo']], extra: ['--vae-tiling', '--vae-tile-size', '512'] },
     'Wan 1.3B': { def: 'steps=20 cfg=6 width=832 height=480 sampler=euler', opts: [
       ['--t5xxl', /umt5/i, 'text_encoders/umt5-xxl-encoder-Q4_K_M.gguf', 'Wan 2.1 T2V 1.3B'],
       ['--vae', /wan.?2\.?1.?vae/i, 'vae/wan_2.1_vae.safetensors', 'Wan 2.1 T2V 1.3B']] }

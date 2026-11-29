@@ -795,7 +795,13 @@ Spec other_image(V v) {
     s.compute = dit_model(3072, 512);
     s.cfg = 4.5f;
     switch (v) {
-        case V_ANIMA: s.cfg = 6.0f; break;
+        // Anima's card: 30 to 50 steps at CFG 4 to 5, Turbo 8 to 12 steps; the network is 2048 wide
+        case V_ANIMA:
+            s.cfg = 4.5f;
+            s.steps = 30;
+            s.turbo_steps = 10;
+            s.compute = dit_model(2048, 512);
+            break;
         case V_OVIS_IMAGE: s.cfg = 5.0f; break;
         case V_LENS: s.cfg = 5.0f; s.turbo_steps = 4; break;
         case V_ERNIE_IMAGE: s.cfg = 5.0f; break;
