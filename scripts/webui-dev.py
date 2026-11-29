@@ -304,6 +304,10 @@ class MockModels:
         "flux3-pruned-bfl-layout.safetensors": 5830 * MB,
         "text_encoders/Qwen3VL-4B-Instruct-Q4_K_M.gguf": 2497281664,
         "vae/flux2-vae.safetensors": 336213556,
+        # Anima (1.10.0): the diffusion model alone, with its text encoder and VAE as files
+        "anima-turbo-v1.1-Q8_0.gguf": 2239471744,
+        "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf": 639447232,
+        "vae/qwen_image_vae.safetensors": 253806246,
     }
     # what net_family.cpp tells from the tensors: path -> {part, family, format}
     NVFP4 = {"label": "ComfyUI NVFP4", "loads": False,
@@ -323,6 +327,9 @@ class MockModels:
         "flux3-pruned-bfl-layout.safetensors": {"part": "", "family": "FLUX.3 Klein"},
         "text_encoders/Qwen3VL-4B-Instruct-Q4_K_M.gguf": {"part": "text encoder"},
         "vae/flux2-vae.safetensors": {"part": "VAE"},
+        "anima-turbo-v1.1-Q8_0.gguf": {"part": "diffusion model", "family": "Anima"},
+        "text_encoders/Qwen3-0.6B-Base.Q8_0.gguf": {"part": "text encoder"},
+        "vae/qwen_image_vae.safetensors": {"part": "VAE"},
         "vae/sdxl_vae_fp16_fix.safetensors": {"part": "VAE"},
         "flux3/text_encoder.safetensors": {"part": "text encoder"},
         "stable-diffusion-xl-base-1.0-Q8_0.gguf": {"family": "SDXL"},

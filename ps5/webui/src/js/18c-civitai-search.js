@@ -9,7 +9,8 @@
   var CV_MATURE = 4;  // an image of this level (R) or above is blurred until it is clicked
   // ticket: the newest search (older answers are dropped); base: the search's address without a cursor;
   // next: the cursor of Show more; cards: what is on the page, for the buttons' state.
-  var cv = { ticket: 0, base: '', next: '', cards: [], touched: false, started: false, kind: 'loras' };
+  // bm: the base model of the search, '' for Any.
+  var cv = { ticket: 0, base: '', bm: '', next: '', cards: [], touched: false, started: false, kind: 'loras' };
 
   // One GET to civitai.com. No header of ours: the API allows a plain request from any site.
   function civGet(url, cb) {
@@ -135,7 +136,12 @@
   // One result: the picture (blurred when mature), name, maker, base model, downloads, trigger words,
   // a version list when there are several, the file's size and Download.
   function civCard(m, kind) {
-    var vs = (m.modelVersions || []).slice(0, 12);
+    // the versions for the searched base model first: a model of many versions (a style for Pony, SDXL and
+    // Anima) is found by any of them, and Civitai lists the newest first, whatever its base model
+    var all = m.modelVersions || [], vs = [], vi;
+    if (cv.bm) for (vi = 0; vi < all.length; vi++) if (all[vi].baseModel === cv.bm) vs.push(all[vi]);
+    for (vi = 0; vi < all.length; vi++) if (!cv.bm || all[vi].baseModel !== cv.bm) vs.push(all[vi]);
+    vs = vs.slice(0, 12);
     var c = { m: m, vs: vs, cur: 0, kind: kind, starting: false, btn: null };
     var card = el('div', 'mrow cvcard');
     var pic = el('div', 'cvpic');
@@ -240,6 +246,7 @@
         '&sort=' + encodeURIComponent($('cv-sort').value) + '&limit=20&nsfw=' + ($('cv-nsfw').checked ? 'true' : 'false') +
         (q ? '&query=' + encodeURIComponent(q) : '') + (base ? '&baseModels=' + encodeURIComponent(base) : '');
       cv.base = url;
+      cv.bm = base;
       cv.next = '';
       cv.cards = [];
       cv.kind = $('cv-type').value === 'LORA' ? 'loras' : 'models';
@@ -275,12 +282,15 @@
   }
 
   // The Civitai sub-tab was opened: the base model that fits the loaded model, and a first search.
+  // It is called again when the model list arrives: after a reload on this sub-tab the first search ran
+  // before the page knew the loaded model, so it searches again once the base model is known.
   function civEnter() {
+    var changed = false;
     if (!cv.touched) {
       var want = civSuggestBase();
-      if ($('cv-base').value !== want) $('cv-base').value = want;
+      if ($('cv-base').value !== want) { $('cv-base').value = want; changed = true; }
     }
-    if (!cv.started) { cv.started = true; civSearch(false); }
+    if (!cv.started || changed) { cv.started = true; civSearch(false); }
   }
 
   function initCivitai() {

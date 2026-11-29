@@ -78,6 +78,8 @@
   function setModels(data) {
     st.app = true;
     st.mdl = data;
+    // the Civitai search is open: its base model follows the loaded model (18c-civitai-search.js)
+    if (st.view === 'models' && msub === 'get' && gsubNow() === 'civ') civEnter();
     // a switch somebody else started (another browser, or this page before a reload)
     if (data.switching && !st.sw && data.active) beginSwitch(data.active, '', false);
     if (data.standby && !st.sw && !st.sbSeen) {

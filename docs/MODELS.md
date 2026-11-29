@@ -303,7 +303,8 @@ reads Danbooru tags, plain sentences and both mixed. The catalog has it three ti
   tags. LoRAs are trained on this one. The same settings and time as Aesthetic.
 
 All three use Qwen3 0.6B Base as the text encoder (`--llm`) and the Qwen-Image VAE. Each is 3.1 GB, of which
-they share 0.9 GB. Sizes from 512×512 to 1536×1536 work.
+they share 0.9 GB. The model's card names sizes from 512×512 to 1536×1536; on the console 1024×1024,
+832×1216 and 1536×1536 ran.
 
 Prompts, from the model's [card](https://huggingface.co/circlestone-labs/Anima):
 

@@ -1853,7 +1853,7 @@ A local build of 1.9.0 (the move), on the same day, with Krea 2 Turbo loaded. `P
 
 ## Anima (2026-11-29)
 
-A local build of 1.10.0 (eboot.bin `148e4fb1`), the models on the M.2 (`/mnt/ext1`). Anima in Q8_0
+A local build with the Anima change, before the version was set (eboot.bin `148e4fb1`), the models on the M.2 (`/mnt/ext1`). Anima in Q8_0
 (vanes430's Turbo v1.1, E-stick's Aesthetic v1.1, Abiray's Base v1.0, 2.24 GB each) with mradermacher's
 Qwen3 0.6B Base Q8_0 (0.64 GB) and circlestone-labs' Qwen-Image VAE (0.25 GB), decoded in 512 px tiles. The
 catalog's entries downloaded 3.13 GB in 65 s, then 2.24 GB in 45 s each.
@@ -1869,6 +1869,7 @@ catalog's entries downloaded 3.13 GB in 65 s, then 2.24 GB in 45 s each.
 | Base, 1024x1024, er_sde | 30, 4.5 | 162 s | 5.1 s | 6.36 GiB |
 | Base with a Turbo LoRA (149 MB), 1024x1024 | 10, 1 | 40 s | 2.90 s | 6.36 GiB |
 | Aesthetic with `--cache-mode spectrum`, 1024x1024 | 30, 4.5 | 84 s | 16 of 30 skipped | 6.36 GiB |
+| Aesthetic, 1536x1536, right after a Krea 2 image and the switch (the 1.10.0 build) | 8, 4.5 | 152 s | 15.3 s | 6.45 GiB |
 
 - A switch to Anima answered in 2 s; the weights load with the first image (the text encoder in 0.7 s, the
   model in 1.6 s). The VAE decodes 1024x1024 in 9 s and 1536x1536 in 25 s.
@@ -1877,6 +1878,10 @@ catalog's entries downloaded 3.13 GB in 65 s, then 2.24 GB in 45 s each.
   applied at runtime. Before 1.10.0 an Anima model or LoRA was told as `Wan`.
 - With Spectrum the picture kept its layout but was softer and had less contrast, so the catalog's presets
   run without it.
-- The 1.10.0 release build (eboot.bin `84529280`), the same day: the catalog showed the three entries as
-  installed, `POST /ps5sd/v1/app/fit` answered `fits` for 1536x1536 and `tight` for 2048x2048, and Turbo drew
-  1024x1024 in 38 s right after the switch.
+- A build of 1.10.0 before the Civitai fix (eboot.bin `84529280`), the same day: the catalog showed the three
+  entries as installed, `POST /ps5sd/v1/app/fit` answered `fits` for 1536x1536 and `tight` for 2048x2048, and
+  Turbo drew 1024x1024 in 38 s right after the switch. With Anima loaded the Create tab offered Image and
+  Edit, no video, and its tag said Anima.
+- The 1.10.0 release build (eboot.bin `ae3519b8`): after a reload on the Civitai tab with Anima Aesthetic
+  loaded, the search ran with base model "Anima" and listed Anima LoRAs (before the fix it listed the LoRAs of
+  every base model under the name "Anima"). An image at 1024x1024 in 10 steps took 38 s.
