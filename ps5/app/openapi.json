@@ -6337,7 +6337,7 @@
         ],
         "operationId": "moveModels",
         "summary": "Move the models and LoRAs to another drive",
-        "description": "Moves the folders `models` and `loras`, with every file in them, to `PS5SD/` on another drive, in the background. The model is unloaded; each file is copied through ftpsrv and its size checked; then `/data/PS5SD/storage.txt` names the drive, the app uses its folders, the old copies are deleted and the model loads again. A failure or a cancel before the switch leaves everything where it was; copies made so far stay and are skipped next time, as is a file that is there with the same size. The files to copy plus 1 GiB must be free there. Poll `GET` for the progress.",
+        "description": "Moves the folders `models` and `loras`, with every file in them, to `PS5SD/` on another drive, in the background. The model is unloaded; each file is copied through ftpsrv and its size checked; then `/data/PS5SD/storage.txt` names the drive, the app uses its folders, the old copies are deleted and the model loads again. A failure or a cancel before the switch leaves everything where it was; copies made so far stay and are skipped next time, as is a file of 16 MiB or more that is there with the same size (smaller files are always copied). The files to copy plus 1 GiB must be free there. Poll `GET` for the progress.",
         "requestBody": {
           "required": true,
           "content": {

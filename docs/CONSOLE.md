@@ -1844,4 +1844,9 @@ A local build of 1.9.0 (the move), on the same day, with Krea 2 Turbo loaded. `P
   nothing and switched back.
 - A close of the title while the move copied (the console to ext1, 3 test files): the move was cancelled
   after 10 s, the second file's `.part` was removed, and `storage.txt` stayed as it was.
+- The 1.9.0 release build (eboot.bin `05c5b1fe`), the same day, with test files only: a move started from
+  the web UI (Settings, Storage) took 4.31 GB from the console to ext1 in 15 s, and the model loaded again.
+  A move was refused (409) while an image job, a download, a switch, an upload of 4 GiB and the lookup of that
+  file ran. After an upload that the client cut off at 200 MB, no part of it was left, and a move started. During
+  a move, a switch, a download, an upload, a LoRA delete and a note in a model's info were refused (409).
 - Not tested: a USB drive as the target. The only one plugged in holds other files.

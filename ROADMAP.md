@@ -10,6 +10,9 @@ can rely on.
 
 ## Done
 
+- **1.9.0**: the models and LoRAs on the M.2 SSD or a USB drive, and a move between drives with one button
+  (152.7 GB to the M.2 in about 12 minutes); a drive that is gone leaves the list empty, and nothing is written
+  to it.
 - **1.8.6**: a run whose LoRAs leave too little memory next to a quantized model is refused at once; Info and
   Look up online for models, and example pictures whose settings go into the Create tab, become the preview or
   are saved ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26)).
@@ -787,7 +790,7 @@ Tested on the console ([CONSOLE.md](docs/CONSOLE.md#flux3-klein-at-1024x1024-aft
   with their LoRAs. A 6.9 GB checkpoint is found by its hash in 102 s, a catalog model on Hugging Face in 0.5 s
   ([CONSOLE.md](docs/CONSOLE.md)).
 
-## 1.9.0: models and LoRAs on the M.2 SSD or a USB drive
+## 1.9.0: models and LoRAs on the M.2 SSD or a USB drive, done
 
 The console's own storage fills fast (the test console: 20 GB free, 135 GB of models). The PS5's M.2 SSD
 reads as fast as `/data` (1.7 GB/s), and ftpsrv writes to it at 300 MB/s (CONSOLE.md, 2026-11-29).

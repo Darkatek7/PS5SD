@@ -596,8 +596,8 @@ gallery stay on the console). It:
 5. deletes the old copies (`deleting`), and empty folders,
 6. loads the model again, from its new place (`done`).
 
-- A file that is on the drive already with the same size is not copied again (`skipped`); `bytes_total`
-  counts only the files to copy.
+- A file of 16 MiB or more that is on the drive already with the same size is not copied again (`skipped`);
+  smaller files (info, pictures) are always copied. `bytes_total` counts only the files to copy.
 - A failure or a `DELETE` before step 4 leaves the models where they were (`failed` with `error`, or
   `cancelled`). The files copied so far stay on the drive, and the next move skips them.
 - Old copies that could not be deleted are named in `warning`.
