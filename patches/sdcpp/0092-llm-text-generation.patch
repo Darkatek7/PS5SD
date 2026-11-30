@@ -1,0 +1,1102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ps5sd <ps5sd@localhost>
+Date: Sun, 29 Nov 2026 20:00:00 +0100
+Subject: [PATCH] llm: write text with the text encoder of the loaded model
+
+The text encoders of Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein and Anima are
+whole causal language models (Qwen3, Qwen3-VL); sd.cpp only reads their
+hidden states. sd_llm_generate() writes text with them: chat messages in,
+the answer out, a callback with each piece of text, max_tokens,
+temperature, top_p and a seed. It uses the weights the model has loaded
+for its prompts, so it needs no more memory for weights, only a compute
+buffer. sd_llm_generate_supported() says whether the loaded model can do
+it and names the LLM (from the GGUF header; it loads no weights).
+
+- Logits: the hidden state after the final norm times the token
+  embedding, which is the output head of Qwen3 up to 4B and Qwen3-VL 2B
+  and 4B (LLMRunner::compute_logits). Only the last position goes through
+  the head. A model with a head of its own (output.weight, lm_head.weight,
+  or a hidden size above 2560) is refused, as are Qwen3.5, Gemma, Mistral
+  and the other LLMs, and CLIP and T5.
+- The input of every step has one length by default, the prompt plus
+  max_tokens rounded up to 64; the causal mask hides the padding. So every
+  step runs one graph in one compute buffer, which matters in the PS5's
+  one memory pool. grow_input gives the growing input instead.
+- No KV cache yet: every step runs the whole sequence. The loop has one
+  place where a cache would go.
+- BPETokenizer gets a byte decode next to decode() (which CLIP and
+  PhotoMaker use): the callback gets whole UTF-8 characters, ids past the
+  tokenizer's table are never sampled, and the run stops at <|im_end|> or
+  <|endoftext|>.
+- The chat form: an empty think block for a Qwen3 whose GGUF template has
+  the enable_thinking switch (or Qwen3 without a GGUF), none for Qwen3-4B
+  Instruct 2507 and Qwen3-VL.
+- It runs under the ExecutionScope of an image: SD_LLM_BUSY at once when a
+  generation runs, the runners ended afterwards. sd_cancel_generation()
+  and the callback stop it before the next token. The LoRAs of the last
+  image stay as they are.
+- No exception leaves the C API: a failure is a status and a reason in
+  the result. The result's text is the text so far, also after a stop or
+  an error ("" when nothing was written), and the caller frees it with
+  sd_llm_result_free().
+---
+ include/stable-diffusion.h       |   81 ++++
+ src/llm_generate.cpp             |  716 ++++++++++++++++++++++++++++++++++++++
+ src/llm_generate.h               |   47 ++
+ src/model/te/llm.hpp             |   45 ++
+ src/stable-diffusion.cpp         |   37 ++
+ src/tokenizers/bpe_tokenizer.cpp |   31 ++
+ src/tokenizers/bpe_tokenizer.h   |   13 +
+ 7 files changed, 970 insertions(+)
+
+diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
+index e5ddf0c..ebf82e4 100644
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -736,6 +736,87 @@ SD_API size_t sd_list_devices(char* buffer, size_t buffer_size);
+ // Returns false if RPC is unavailable or an endpoint has no usable devices.
+ SD_API bool sd_add_rpc_servers(const char* servers);
+ 
++// PS5SD: text generation with the text encoder of the loaded model
++// (src/llm_generate.cpp): Qwen3 and Qwen3-VL whose output head is tied to the
++// token embedding. These are the weights the model has loaded for its prompts,
++// so writing text needs no more memory for weights, only a compute buffer.
++// Text only: no image input yet.
++enum sd_llm_status_t {
++    SD_LLM_OK = 0,
++    SD_LLM_NO_LLM,            // no text encoder, or one that is not an LLM (CLIP, T5)
++    SD_LLM_UNSUPPORTED,       // an LLM this code cannot write with (Qwen3.5, Gemma, Mistral, an own head, ...)
++    SD_LLM_BUSY,              // a generation runs on this context; try again when it ends
++    SD_LLM_CANCELLED,         // sd_cancel_generation() or the token callback stopped it
++    SD_LLM_OUT_OF_MEMORY,     // a compute buffer did not fit
++    SD_LLM_INVALID_ARGUMENT,  // no messages, an unknown role, a prompt too long, a bad number
++    SD_LLM_FAILED,            // anything else; the error says what
++    SD_LLM_STATUS_COUNT,
++};
++
++typedef struct {
++    const char* role;     // "system", "user" or "assistant"
++    const char* content;  // UTF-8
++} sd_llm_message_t;
++
++// A piece of the text as it is written: len bytes of whole UTF-8 characters (a
++// character split over two tokens comes in one piece), not NUL-terminated,
++// valid during the call. Return false to stop the run (SD_LLM_CANCELLED).
++typedef bool (*sd_llm_text_cb_t)(const char* text, size_t len, void* data);
++
++typedef struct {
++    const sd_llm_message_t* messages;
++    int message_count;
++    int max_tokens;     // new tokens at most, 1 to 1024; default 200
++    float temperature;  // 0: always the most likely token (greedy); default 0.7
++    float top_p;        // sample from the most likely tokens up to this probability (and at most 200); default 0.8
++    int64_t seed;       // < 0: a new seed each run; default -1
++    // false (default): every step's input has one length, the prompt plus
++    // max_tokens rounded up to 64 (the causal mask hides the padding), so every
++    // step runs the same graph in the same compute buffer. true: the input
++    // grows by one token a step, which is faster on a CPU.
++    bool grow_input;
++    sd_llm_text_cb_t on_text;  // optional
++    void* on_text_data;
++} sd_llm_generate_params_t;
++
++typedef struct {
++    enum sd_llm_status_t status;
++    // malloc'd UTF-8, NUL-terminated: the text written, also the part written
++    // before a stop or an error ("" when nothing was written; NULL only without
++    // memory for it). Free the result with sd_llm_result_free().
++    char* text;
++    int prompt_tokens;  // tokens of the chat prompt
++    int tokens;         // new tokens
++    int input_length;   // tokens in the input of the last step (the fixed length unless grow_input)
++    int64_t ms;         // milliseconds of the token loop
++    const char* finish_reason;  // "stop" (end token), "length" (max_tokens), "cancelled", or NULL
++    char error[256];            // why, when status is not SD_LLM_OK
++} sd_llm_result_t;
++
++typedef struct {
++    enum sd_llm_status_t status;  // SD_LLM_OK: sd_llm_generate() can write with this model
++    char arch[32];                // "qwen3", "qwen3vl", ...; "" without an LLM
++    char name[128];               // the GGUF's general.name, else a name from the size ("Qwen3 4B")
++    char size[16];                // "0.6B", "4B", ...; "" when not known
++    bool instruct;                // false for a Base model: it does not follow a chat instruction
++    bool think_block;             // the prompt closes an empty think block (Qwen3 with thinking)
++    char reason[256];             // why not, when status is not SD_LLM_OK
++} sd_llm_info_t;
++
++SD_API void sd_llm_generate_params_init(sd_llm_generate_params_t* params);
++SD_API const char* sd_llm_status_name(enum sd_llm_status_t status);
++// Whether the loaded model can write text, and with which LLM. Loads no
++// weights (it reads the LLM file's GGUF header). SD_LLM_BUSY while a
++// generation runs on the context: ask once after the model loads.
++SD_API enum sd_llm_status_t sd_llm_generate_supported(sd_ctx_t* sd_ctx, sd_llm_info_t* info);
++// Writes the answer to the messages. Blocks until it is done; returns
++// SD_LLM_BUSY at once when another generation runs on the context. result is
++// always filled; free it with sd_llm_result_free().
++SD_API enum sd_llm_status_t sd_llm_generate(sd_ctx_t* sd_ctx,
++                                            const sd_llm_generate_params_t* params,
++                                            sd_llm_result_t* result);
++SD_API void sd_llm_result_free(sd_llm_result_t* result);
++
+ // for C API, caller needs to call free_sd_images to free the memory after use
+ // This helps avoid CRT problems on Windows when memory is allocated in the library but freed in the caller, which may use a different CRT.
+ SD_API void free_sd_images(sd_image_t* result_images, int num_images);
+diff --git a/src/llm_generate.cpp b/src/llm_generate.cpp
+new file mode 100644
+index 0000000..7f9057c
+--- /dev/null
++++ b/src/llm_generate.cpp
+@@ -0,0 +1,716 @@
++// PS5SD: text generation with the text encoder of the loaded model.
++//
++// The text encoders of Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein, Anima and others
++// are whole causal language models (Qwen3, Qwen3-VL); sd.cpp only reads their
++// hidden states. What writing text needs on top:
++// - logits: the hidden state after the final norm times the output head. Qwen3 up
++//   to 4B and Qwen3-VL 2B and 4B tie the head to the token embedding, which the
++//   runner loads anyway (LLMRunner::compute_logits). Models with a head of their
++//   own are refused: they would need the head's weights.
++// - the bytes of a token (BPETokenizer::append_token_bytes) and the chat form.
++// - the loop below. It has no KV cache: every step runs the whole sequence again.
++//
++// It runs under the same ExecutionScope as an image (generate_image): one job at
++// a time on a context, the model's files checked as for an image, and the
++// runners ended afterwards. The encoder's weights go through the model manager
++// as for conditioning (GGMLRunner::compute), so they are loaded and released the
++// same way.
++
++#include "llm_generate.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <new>
++#include <numeric>
++
++#include "conditioning/conditioner.hpp"
++#include "core/util.h"
++#include "model.h"
++#include "pipeline/diffusion_engine.h"
++#include "tokenizers/bpe_tokenizer.h"
++
++namespace sd {
++    namespace llm_text {
++
++        namespace {
++
++            constexpr int k_max_tokens       = 1024;
++            constexpr int k_max_input_length = 2048;  // prompt and new tokens; see fixed_input_length
++            constexpr int k_top_candidates   = 200;
++
++            template <size_t N>
++            void copy_text(char (&out)[N], const std::string& text) {
++                std::snprintf(out, N, "%s", text.c_str());
++            }
++
++            // A few keys of a GGUF file's header, read without loading anything else:
++            // the arrays (the tokenizer's vocabulary) are skipped.
++            struct GGUFKeys {
++                std::string architecture;
++                std::string name;
++                std::string size_label;
++                std::string chat_template;
++                bool read = false;
++            };
++
++            class GGUFKeyReader {
++                std::ifstream in_;
++
++                template <typename T>
++                bool read(T& value) {
++                    in_.read(reinterpret_cast<char*>(&value), sizeof(T));
++                    return in_.good();
++                }
++
++                bool skip(uint64_t n) {
++                    while (n > 0) {
++                        const uint64_t chunk = std::min<uint64_t>(n, 1u << 20);
++                        in_.ignore(static_cast<std::streamsize>(chunk));
++                        if (!in_.good()) {
++                            return false;
++                        }
++                        n -= chunk;
++                    }
++                    return true;
++                }
++
++                bool read_string(std::string* out) {
++                    uint64_t len = 0;
++                    if (!read(len)) {
++                        return false;
++                    }
++                    if (out == nullptr || len > (1u << 20)) {
++                        return skip(len);
++                    }
++                    out->resize(static_cast<size_t>(len));
++                    in_.read(&(*out)[0], static_cast<std::streamsize>(len));
++                    return in_.good();
++                }
++
++                static uint64_t scalar_size(uint32_t type) {
++                    switch (type) {
++                        case 0:   // uint8
++                        case 1:   // int8
++                        case 7:   // bool
++                            return 1;
++                        case 2:   // uint16
++                        case 3:   // int16
++                            return 2;
++                        case 4:   // uint32
++                        case 5:   // int32
++                        case 6:   // float32
++                            return 4;
++                        case 10:  // uint64
++                        case 11:  // int64
++                        case 12:  // float64
++                            return 8;
++                        default:
++                            return 0;
++                    }
++                }
++
++                bool skip_value(uint32_t type) {
++                    if (type == 8) {  // string
++                        return read_string(nullptr);
++                    }
++                    if (type == 9) {  // array
++                        uint32_t element_type = 0;
++                        uint64_t count        = 0;
++                        if (!read(element_type) || !read(count)) {
++                            return false;
++                        }
++                        if (element_type == 8) {
++                            for (uint64_t i = 0; i < count; ++i) {
++                                if (!read_string(nullptr)) {
++                                    return false;
++                                }
++                            }
++                            return true;
++                        }
++                        const uint64_t size = scalar_size(element_type);
++                        return size != 0 && count <= (uint64_t(1) << 40) && skip(size * count);
++                    }
++                    const uint64_t size = scalar_size(type);
++                    return size != 0 && skip(size);
++                }
++
++            public:
++                bool run(const std::string& path, GGUFKeys& keys) {
++                    in_.open(path, std::ios::binary);
++                    char magic[4] = {};
++                    uint32_t version  = 0;
++                    uint64_t n_tensor = 0, n_kv = 0;
++                    if (!in_.good() || !in_.read(magic, 4) || std::memcmp(magic, "GGUF", 4) != 0 ||
++                        !read(version) || version < 2 || !read(n_tensor) || !read(n_kv)) {
++                        return false;
++                    }
++                    for (uint64_t i = 0; i < n_kv; ++i) {
++                        std::string key;
++                        uint32_t type = 0;
++                        if (!read_string(&key) || !read(type)) {
++                            return false;
++                        }
++                        std::string* want = nullptr;
++                        if (key == "general.architecture") {
++                            want = &keys.architecture;
++                        } else if (key == "general.name") {
++                            want = &keys.name;
++                        } else if (key == "general.size_label") {
++                            want = &keys.size_label;
++                        } else if (key == "tokenizer.chat_template") {
++                            want = &keys.chat_template;
++                        }
++                        if (want != nullptr && type == 8) {
++                            if (!read_string(want)) {
++                                return false;
++                            }
++                        } else if (!skip_value(type)) {
++                            return false;
++                        }
++                    }
++                    keys.read = true;
++                    return true;
++                }
++            };
++
++            bool ends_with_text(const std::string& s, const std::string& suffix) {
++                return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
++            }
++
++            bool is_gguf_path(const std::string& path) {
++                std::string lower = path;
++                std::transform(lower.begin(), lower.end(), lower.begin(),
++                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++                return ends_with_text(lower, ".gguf");
++            }
++
++            // The size of a Qwen3 or Qwen3-VL text model from its shape, "" when not known.
++            std::string size_from_shape(LLM::LLMArch arch, int64_t layers, int64_t hidden) {
++                if (arch == LLM::LLMArch::QWEN3) {
++                    if (layers == 28 && hidden == 1024) return "0.6B";
++                    if (layers == 28 && hidden == 2048) return "1.7B";
++                    if (layers == 36 && hidden == 2560) return "4B";
++                    if (layers == 36 && hidden == 4096) return "8B";
++                } else if (arch == LLM::LLMArch::QWEN3_VL) {
++                    if (layers == 28 && hidden == 2048) return "2B";
++                    if (layers == 36 && hidden == 2560) return "4B";
++                    if (layers == 36 && hidden == 4096) return "8B";
++                }
++                return "";
++            }
++
++            // What writing needs from the loaded model.
++            struct Target {
++                LLM::LLMRunner* llm      = nullptr;
++                BPETokenizer* tokenizer  = nullptr;
++                int im_start             = -1;
++                int im_end               = -1;
++                int end_of_text          = -1;
++                int valid_tokens         = 0;  // ids from here on are rows of the embedding the tokenizer does not know
++            };
++
++            enum sd_llm_status_t refuse(sd_llm_info_t* info, enum sd_llm_status_t status, const std::string& reason) {
++                info->status = status;
++                copy_text(info->reason, reason);
++                return status;
++            }
++
++            // Fills info and target. The caller holds the context (ContextOperation).
++            enum sd_llm_status_t resolve(StableDiffusionGGML* sd, sd_llm_info_t* info, Target* target) {
++                std::memset(info, 0, sizeof(*info));
++                const std::string model = sd_version_name(sd->version);
++                Conditioner* cond       = sd->cond_stage_model.get();
++                if (cond == nullptr) {
++                    return refuse(info, SD_LLM_NO_LLM, model + " has no text encoder");
++                }
++                LLM::LLMRunner* llm = nullptr;
++                Tokenizer* tok      = nullptr;
++                bool anima          = false;
++                if (auto* e = dynamic_cast<LLMEmbedder*>(cond)) {
++                    llm = e->llm.get();
++                    tok = e->tokenizer.get();
++                } else if (auto* a = dynamic_cast<AnimaConditioner*>(cond)) {
++                    llm   = a->llm.get();
++                    tok   = a->qwen_tokenizer.get();
++                    anima = true;
++                } else if (auto* l = dynamic_cast<LTXAVEmbedder*>(cond)) {
++                    llm = l->llm.get();
++                } else if (auto* d = dynamic_cast<LLaDAImageEmbedder*>(cond)) {
++                    llm = d->llm.get();
++                } else if (dynamic_cast<FrozenCLIPEmbedderWithCustomWords*>(cond) != nullptr ||
++                           dynamic_cast<SD3CLIPEmbedder*>(cond) != nullptr ||
++                           dynamic_cast<FluxCLIPEmbedder*>(cond) != nullptr ||
++                           dynamic_cast<T5CLIPEmbedder*>(cond) != nullptr ||
++                           dynamic_cast<MiniT2IConditioner*>(cond) != nullptr) {
++                    return refuse(info, SD_LLM_NO_LLM, model + " encodes its prompts with CLIP or T5, not with a language model");
++                }
++                if (llm == nullptr) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "the text encoder of " + model + " cannot write text here");
++                }
++                const LLM::LLMConfig& config = llm->config;
++                copy_text(info->arch, LLM::llm_arch_to_str[static_cast<int>(config.arch)]);
++                const std::string arch_name = info->arch;
++                if (config.arch == LLM::LLMArch::QWEN3_5) {
++                    return refuse(info, SD_LLM_UNSUPPORTED,
++                                  "Qwen3.5 has an output head of its own and its own tokenizer; only Qwen3 and Qwen3-VL can write text here");
++                }
++                if (config.arch != LLM::LLMArch::QWEN3 && config.arch != LLM::LLMArch::QWEN3_VL) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "the " + arch_name + " text encoder cannot write text here; only Qwen3 and Qwen3-VL can");
++                }
++                if (!config.final_norm) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "this " + arch_name + " model has no final norm");
++                }
++
++                // The head. A GGUF names an own head output.weight, a safetensors file
++                // lm_head.weight; the loader keeps both under the text encoder's prefix.
++                const std::string prefix = "text_encoders.llm.";
++                for (const auto& entry : sd->model_manager->loader().get_tensor_storage_map()) {
++                    const std::string& name = entry.first;
++                    if (name.compare(0, prefix.size(), prefix) == 0 &&
++                        (name == prefix + "output.weight" || ends_with_text(name, "lm_head.weight"))) {
++                        return refuse(info, SD_LLM_UNSUPPORTED,
++                                      "this " + arch_name + " model has an output head of its own (" + name.substr(prefix.size()) +
++                                          "), not tied to its token embedding");
++                    }
++                }
++                // Qwen3 8B and larger have a head of their own; a file may have left it out.
++                if (config.hidden_size > 2560) {
++                    return refuse(info, SD_LLM_UNSUPPORTED,
++                                  "this " + arch_name + " model (hidden size " + std::to_string(config.hidden_size) +
++                                      ") has an output head of its own, and its file does not carry it");
++                }
++                if (llm->tied_output_head() == nullptr) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "the token embedding of the text encoder is missing");
++                }
++
++                auto* bpe = dynamic_cast<BPETokenizer*>(tok);
++                if (bpe == nullptr || !bpe->is_byte_level()) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "the tokenizer of the text encoder cannot turn tokens back into text");
++                }
++                Target t;
++                t.llm          = llm;
++                t.tokenizer    = bpe;
++                t.im_start     = bpe->token_id("<|im_start|>");
++                t.im_end       = bpe->token_id("<|im_end|>");
++                t.end_of_text  = bpe->token_id("<|endoftext|>");
++                t.valid_tokens = static_cast<int>(std::min<int64_t>(bpe->token_table_end(), config.vocab_size));
++                if (t.im_start < 0 || t.im_end < 0 || t.end_of_text < 0 || t.valid_tokens <= 0) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "the tokenizer has no Qwen chat tokens");
++                }
++
++                // Name and chat form from the GGUF header; the shape when there is none.
++                GGUFKeys keys;
++                const std::string llm_path = sd->config_ != nullptr ? SAFE_STR(sd->config_->params.llm_path) : "";
++                if (!llm_path.empty() && is_gguf_path(llm_path)) {
++                    GGUFKeyReader reader;
++                    if (!reader.run(llm_path, keys)) {
++                        LOG_WARN("llm text: cannot read the GGUF header of %s", llm_path.c_str());
++                        keys = GGUFKeys();
++                    }
++                }
++                std::string size = keys.size_label;
++                if (size.empty()) {
++                    size = size_from_shape(config.arch, config.num_layers, config.hidden_size);
++                }
++                std::string name = keys.name;
++                if (name.empty()) {
++                    name = config.arch == LLM::LLMArch::QWEN3 ? "Qwen3" : "Qwen3-VL";
++                    if (!size.empty()) {
++                        name += " " + size;
++                    }
++                }
++                copy_text(info->name, name);
++                copy_text(info->size, size);
++                // Qwen's Base models are named so ("Qwen3 0.6B Base", "Qwen3-0.6B-Base"). A file
++                // without a name (safetensors) is taken as a Base model for Anima, whose text
++                // encoder is Qwen3 0.6B Base.
++                info->instruct = name.find("Base") == std::string::npos && !(anima && keys.name.empty());
++                // The hybrid Qwen3 template switches thinking off with an empty think
++                // block; Qwen3-4B Instruct 2507 and Qwen3-VL Instruct have no such switch.
++                // Without a template: Qwen3 gets the block, Qwen3-VL not.
++                if (!keys.chat_template.empty()) {
++                    info->think_block = keys.chat_template.find("enable_thinking") != std::string::npos;
++                } else {
++                    info->think_block = config.arch == LLM::LLMArch::QWEN3;
++                }
++                info->status = SD_LLM_OK;
++                if (target != nullptr) {
++                    *target = t;
++                }
++                return SD_LLM_OK;
++            }
++
++            void fail(sd_llm_result_t* result, enum sd_llm_status_t status, const std::string& error) {
++                result->status = status;
++                copy_text(result->error, error);
++            }
++
++            int64_t random_seed() {
++                // random_device can throw where there is no entropy source.
++                unsigned int entropy = 0;
++                try {
++                    std::random_device device;
++                    entropy = device();
++                } catch (...) {
++                }
++                const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
++                return static_cast<int64_t>((static_cast<uint64_t>(entropy) << 20) ^ static_cast<uint64_t>(now)) & 0x7fffffffLL;
++            }
++
++            // The token loop; the caller holds the ExecutionScope and catches.
++            enum sd_llm_status_t run(StableDiffusionGGML* sd,
++                                     const sd_llm_generate_params_t& p,
++                                     sd_llm_result_t* result,
++                                     std::string& text) {
++                sd_llm_info_t info;
++                Target target;
++                if (resolve(sd, &info, &target) != SD_LLM_OK) {
++                    fail(result, info.status, info.reason);
++                    return info.status;
++                }
++
++                std::vector<std::pair<std::string, std::string>> messages;
++                for (int i = 0; i < p.message_count; ++i) {
++                    messages.emplace_back(p.messages[i].role, p.messages[i].content);
++                }
++                const std::string prompt = chat_prompt(messages, info.think_block);
++                std::vector<int> prompt_ids;
++                std::string error;
++                if (!target.tokenizer->encode(prompt, prompt_ids, nullptr, &error) || prompt_ids.empty()) {
++                    fail(result, SD_LLM_INVALID_ARGUMENT, "the messages cannot be tokenized" + (error.empty() ? "" : ": " + error));
++                    return result->status;
++                }
++                result->prompt_tokens = static_cast<int>(prompt_ids.size());
++                const int max_tokens  = p.max_tokens;
++                const int fixed       = p.grow_input ? 0 : fixed_input_length(result->prompt_tokens, max_tokens);
++                if (result->prompt_tokens + max_tokens > k_max_input_length || fixed > k_max_input_length) {
++                    fail(result, SD_LLM_INVALID_ARGUMENT,
++                         "the messages are " + std::to_string(result->prompt_tokens) + " tokens; with max_tokens " +
++                             std::to_string(max_tokens) + " that is more than " + std::to_string(k_max_input_length));
++                    return result->status;
++                }
++
++                std::mt19937 rng(static_cast<uint32_t>(p.seed < 0 ? random_seed() : p.seed));
++                sd->reset_cancel_flag();
++                LOG_INFO("llm text: %s, %d prompt tokens, at most %d new, input %s %d", info.name, result->prompt_tokens,
++                         max_tokens, fixed > 0 ? "fixed at" : "growing from", fixed > 0 ? fixed : result->prompt_tokens);
++
++                std::vector<int32_t> sequence(prompt_ids.begin(), prompt_ids.end());
++                size_t sent        = 0;  // bytes of text the callback has had
++                auto send          = [&](size_t end) {
++                    if (p.on_text == nullptr || end <= sent) {
++                        return true;
++                    }
++                    const std::string piece = utf8_sanitize(text.substr(sent, end - sent));
++                    sent                    = end;
++                    return p.on_text(piece.data(), piece.size(), p.on_text_data);
++                };
++                const auto started          = std::chrono::steady_clock::now();
++                enum sd_llm_status_t status = SD_LLM_OK;
++                result->finish_reason       = "length";
++                for (int n = 0; n < max_tokens; ++n) {
++                    if (sd->get_cancel_flag() == SD_CANCEL_ALL) {
++                        status = SD_LLM_CANCELLED;
++                        break;
++                    }
++                    // Without a KV cache every step runs the whole sequence. A KV cache
++                    // would keep K and V of the tokens seen so far and run only the
++                    // newest one here: this is the one place that changes for it.
++                    std::vector<int32_t> input = sequence;
++                    if (fixed > 0) {
++                        // After the last real token: the causal mask hides it from that token.
++                        input.resize(static_cast<size_t>(fixed), target.end_of_text);
++                    }
++                    result->input_length       = static_cast<int>(input.size());
++                    const sd::Tensor<float> lg = target.llm->compute_logits(sd->n_threads,
++                                                                            sd::Tensor<int32_t>::from_vector(input),
++                                                                            static_cast<int>(sequence.size()) - 1);
++                    if (lg.empty()) {
++                        if (target.llm->last_compute_status() == GGML_STATUS_ALLOC_FAILED) {
++                            fail(result, SD_LLM_OUT_OF_MEMORY, "not enough memory for the text model's compute buffer");
++                        } else if (sd->get_cancel_flag() == SD_CANCEL_ALL) {
++                            status = SD_LLM_CANCELLED;
++                            break;
++                        } else {
++                            fail(result, SD_LLM_FAILED, "the text model's compute failed");
++                        }
++                        status = result->status;
++                        break;
++                    }
++                    const int next = sample_token(lg.values(), target.valid_tokens, p.temperature, p.top_p, rng);
++                    if (next == target.im_end || next == target.end_of_text) {
++                        result->finish_reason = "stop";
++                        break;
++                    }
++                    sequence.push_back(next);
++                    result->tokens = n + 1;
++                    target.tokenizer->append_token_bytes(next, text);
++                    sd->generation_progress.report("writing", "text", n + 1, max_tokens, "tokens");
++                    // Only whole characters go to the callback.
++                    if (!send(utf8_complete_prefix(text))) {
++                        status = SD_LLM_CANCELLED;
++                        break;
++                    }
++                }
++                if (status == SD_LLM_OK) {
++                    send(text.size());
++                } else {
++                    result->finish_reason = status == SD_LLM_CANCELLED ? "cancelled" : nullptr;
++                    if (status == SD_LLM_CANCELLED) {
++                        fail(result, SD_LLM_CANCELLED, "stopped before the next token");
++                    }
++                }
++                result->status = status;
++                result->ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
++                return status;
++            }
++
++        }  // namespace
++
++        std::string chat_prompt(const std::vector<std::pair<std::string, std::string>>& messages, bool think_block) {
++            std::string out;
++            for (const auto& m : messages) {
++                out += "<|im_start|>" + m.first + "\n" + m.second + "<|im_end|>\n";
++            }
++            out += "<|im_start|>assistant\n";
++            if (think_block) {
++                out += "<think>\n\n</think>\n\n";
++            }
++            return out;
++        }
++
++        size_t utf8_complete_prefix(const std::string& bytes) {
++            const size_t n = bytes.size();
++            // Look back over at most three continuation bytes for the lead byte.
++            for (size_t back = 1; back <= 4 && back <= n; ++back) {
++                const unsigned char c = static_cast<unsigned char>(bytes[n - back]);
++                if ((c & 0xC0) == 0x80) {
++                    continue;  // a continuation byte
++                }
++                size_t need = 1;
++                if ((c & 0xE0) == 0xC0) {
++                    need = 2;
++                } else if ((c & 0xF0) == 0xE0) {
++                    need = 3;
++                } else if ((c & 0xF8) == 0xF0) {
++                    need = 4;
++                }
++                return need > back ? n - back : n;
++            }
++            return n;
++        }
++
++        std::string utf8_sanitize(const std::string& bytes) {
++            static const char replacement[] = "\xEF\xBF\xBD";
++            std::string out;
++            out.reserve(bytes.size());
++            size_t i = 0;
++            while (i < bytes.size()) {
++                const unsigned char c = static_cast<unsigned char>(bytes[i]);
++                size_t need           = 0;
++                uint32_t cp           = 0;
++                if (c < 0x80) {
++                    out.push_back(static_cast<char>(c));
++                    ++i;
++                    continue;
++                } else if ((c & 0xE0) == 0xC0) {
++                    need = 2;
++                    cp   = c & 0x1F;
++                } else if ((c & 0xF0) == 0xE0) {
++                    need = 3;
++                    cp   = c & 0x0F;
++                } else if ((c & 0xF8) == 0xF0) {
++                    need = 4;
++                    cp   = c & 0x07;
++                }
++                bool ok = need != 0 && i + need <= bytes.size();
++                for (size_t k = 1; ok && k < need; ++k) {
++                    const unsigned char cc = static_cast<unsigned char>(bytes[i + k]);
++                    ok                     = (cc & 0xC0) == 0x80;
++                    cp                     = (cp << 6) | (cc & 0x3F);
++                }
++                // No overlong forms, no surrogates, nothing past U+10FFFF.
++                ok = ok && !(need == 2 && cp < 0x80) && !(need == 3 && cp < 0x800) && !(need == 4 && cp < 0x10000) &&
++                     !(cp >= 0xD800 && cp <= 0xDFFF) && cp <= 0x10FFFF;
++                if (ok) {
++                    out.append(bytes, i, need);
++                    i += need;
++                } else {
++                    out += replacement;
++                    ++i;
++                }
++            }
++            return out;
++        }
++
++        int sample_token(const std::vector<float>& logits, int valid, float temperature, float top_p, std::mt19937& rng) {
++            valid = std::min<int>(valid, static_cast<int>(logits.size()));
++            if (valid <= 0) {
++                return 0;
++            }
++            if (temperature <= 0.f) {
++                return static_cast<int>(std::max_element(logits.begin(), logits.begin() + valid) - logits.begin());
++            }
++            const float top = *std::max_element(logits.begin(), logits.begin() + valid);
++            std::vector<double> p(static_cast<size_t>(valid));
++            double sum = 0;
++            for (int i = 0; i < valid; ++i) {
++                sum += (p[i] = std::exp((static_cast<double>(logits[i]) - top) / temperature));
++            }
++            const int k = std::min(valid, k_top_candidates);
++            std::vector<int> order(static_cast<size_t>(valid));
++            std::iota(order.begin(), order.end(), 0);
++            std::partial_sort(order.begin(), order.begin() + k, order.end(), [&](int a, int b) { return p[a] > p[b]; });
++            double kept = 0;
++            int n       = 0;
++            while (n < k) {
++                kept += p[order[n]] / sum;
++                ++n;
++                if (kept >= top_p) {
++                    break;
++                }
++            }
++            std::uniform_real_distribution<double> pick(0.0, kept);
++            const double r = pick(rng);
++            double c       = 0;
++            for (int i = 0; i < n; ++i) {
++                c += p[order[i]] / sum;
++                if (r <= c) {
++                    return order[i];
++                }
++            }
++            return order[n - 1];
++        }
++
++        int fixed_input_length(int prompt_tokens, int max_tokens) {
++            const int total = prompt_tokens + max_tokens;
++            return (total + 63) / 64 * 64;
++        }
++
++        namespace {
++
++            // For the catch handlers: no allocation.
++            void fail_now(sd_llm_result_t* result, enum sd_llm_status_t status, const char* error) {
++                result->status = status;
++                std::snprintf(result->error, sizeof(result->error), "%s", error);
++            }
++
++            enum sd_llm_status_t refuse_now(sd_llm_info_t* info, enum sd_llm_status_t status, const char* reason) {
++                info->status = status;
++                std::snprintf(info->reason, sizeof(info->reason), "%s", reason);
++                return status;
++            }
++
++            // The checks, the scope and the loop; may throw.
++            void generate_checked(StableDiffusionGGML* sd,
++                                  const sd_llm_generate_params_t* params,
++                                  sd_llm_result_t* result,
++                                  std::string& text) {
++                if (sd == nullptr) {
++                    fail(result, SD_LLM_NO_LLM, "no model is loaded");
++                    return;
++                }
++                if (params == nullptr || params->messages == nullptr || params->message_count <= 0) {
++                    fail(result, SD_LLM_INVALID_ARGUMENT, "no messages");
++                    return;
++                }
++                for (int i = 0; i < params->message_count; ++i) {
++                    const sd_llm_message_t& m = params->messages[i];
++                    if (m.role == nullptr || m.content == nullptr ||
++                        (std::strcmp(m.role, "system") != 0 && std::strcmp(m.role, "user") != 0 &&
++                         std::strcmp(m.role, "assistant") != 0)) {
++                        fail(result, SD_LLM_INVALID_ARGUMENT,
++                             "message " + std::to_string(i) + ": the role is system, user or assistant, with a content");
++                        return;
++                    }
++                }
++                if (params->max_tokens < 1 || params->max_tokens > k_max_tokens) {
++                    fail(result, SD_LLM_INVALID_ARGUMENT, "max_tokens is 1 to " + std::to_string(k_max_tokens));
++                    return;
++                }
++                if (!std::isfinite(params->temperature) || params->temperature < 0.f || !std::isfinite(params->top_p) ||
++                    params->top_p <= 0.f || params->top_p > 1.f) {
++                    fail(result, SD_LLM_INVALID_ARGUMENT, "temperature is 0 or more, top_p more than 0 and at most 1");
++                    return;
++                }
++                StableDiffusionGGML::ExecutionScope execution(*sd);
++                if (!execution.operation.acquired) {
++                    fail(result, SD_LLM_BUSY, "a generation runs on this model");
++                    return;
++                }
++                if (!execution.ready) {
++                    fail(result, SD_LLM_FAILED, "the model's files changed and could not be loaded again");
++                    return;
++                }
++                run(sd, *params, result, text);
++            }
++
++        }  // namespace
++
++        enum sd_llm_status_t generate(StableDiffusionGGML* sd,
++                                      const sd_llm_generate_params_t* params,
++                                      sd_llm_result_t* result) {
++            if (result == nullptr) {
++                return SD_LLM_INVALID_ARGUMENT;
++            }
++            std::memset(result, 0, sizeof(*result));
++            std::string text;
++            try {
++                generate_checked(sd, params, result, text);
++            } catch (const std::bad_alloc&) {
++                fail_now(result, SD_LLM_OUT_OF_MEMORY, "out of memory");
++            } catch (const std::exception& e) {
++                fail_now(result, SD_LLM_FAILED, e.what());
++            } catch (...) {
++                fail_now(result, SD_LLM_FAILED, "unknown error");
++            }
++            // The text so far, also after a stop or an error. Without memory for it: NULL.
++            try {
++                const std::string clean = utf8_sanitize(text);
++                result->text            = static_cast<char*>(std::malloc(clean.size() + 1));
++                if (result->text != nullptr) {
++                    std::memcpy(result->text, clean.c_str(), clean.size() + 1);
++                }
++                if (result->status != SD_LLM_OK) {
++                    LOG_WARN("llm text: %s: %s", sd_llm_status_name(result->status), result->error);
++                } else {
++                    LOG_INFO("llm text: %d tokens in %.2fs (%s)", result->tokens, result->ms / 1000.0, result->finish_reason);
++                }
++            } catch (...) {
++                if (result->status == SD_LLM_OK) {
++                    fail_now(result, SD_LLM_OUT_OF_MEMORY, "out of memory");
++                }
++            }
++            return result->status;
++        }
++
++        enum sd_llm_status_t supported(StableDiffusionGGML* sd, sd_llm_info_t* info) {
++            if (info == nullptr) {
++                return SD_LLM_INVALID_ARGUMENT;
++            }
++            std::memset(info, 0, sizeof(*info));
++            try {
++                if (sd == nullptr) {
++                    return refuse_now(info, SD_LLM_NO_LLM, "no model is loaded");
++                }
++                StableDiffusionGGML::ContextOperation operation(*sd);
++                if (!operation.acquired) {
++                    return refuse_now(info, SD_LLM_BUSY, "a generation runs on this model");
++                }
++                return resolve(sd, info, nullptr);
++            } catch (const std::bad_alloc&) {
++                return refuse_now(info, SD_LLM_OUT_OF_MEMORY, "out of memory");
++            } catch (const std::exception& e) {
++                return refuse_now(info, SD_LLM_FAILED, e.what());
++            } catch (...) {
++                return refuse_now(info, SD_LLM_FAILED, "unknown error");
++            }
++        }
++
++    }  // namespace llm_text
++}  // namespace sd
+diff --git a/src/llm_generate.h b/src/llm_generate.h
+new file mode 100644
+index 0000000..e8a2784
+--- /dev/null
++++ b/src/llm_generate.h
+@@ -0,0 +1,47 @@
++// PS5SD: text generation with the text encoder of the loaded model, behind
++// sd_llm_generate() and sd_llm_generate_supported() (include/stable-diffusion.h).
++#ifndef __SD_LLM_GENERATE_H__
++#define __SD_LLM_GENERATE_H__
++
++#include <random>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "stable-diffusion.h"
++
++class StableDiffusionGGML;
++
++namespace sd {
++    namespace llm_text {
++
++        enum sd_llm_status_t supported(StableDiffusionGGML* sd, sd_llm_info_t* info);
++        enum sd_llm_status_t generate(StableDiffusionGGML* sd,
++                                      const sd_llm_generate_params_t* params,
++                                      sd_llm_result_t* result);
++
++        // The parts without a model, for tests.
++
++        // The Qwen chat form: each message as <|im_start|>role\ncontent<|im_end|>\n,
++        // then <|im_start|>assistant\n, then an empty think block when think_block
++        // (the enable_thinking=false form of the Qwen3 template).
++        std::string chat_prompt(const std::vector<std::pair<std::string, std::string>>& messages, bool think_block);
++
++        // The length of the longest prefix of bytes that does not end inside a
++        // UTF-8 character that may still be completed by the next bytes.
++        size_t utf8_complete_prefix(const std::string& bytes);
++
++        // bytes with each invalid or cut UTF-8 sequence replaced by U+FFFD.
++        std::string utf8_sanitize(const std::string& bytes);
++
++        // A token from logits[0, valid): greedy at temperature <= 0, else from the
++        // most likely tokens up to top_p of the probability, at most 200 of them.
++        int sample_token(const std::vector<float>& logits, int valid, float temperature, float top_p, std::mt19937& rng);
++
++        // The input length of a run: prompt_tokens + max_tokens rounded up to 64.
++        int fixed_input_length(int prompt_tokens, int max_tokens);
++
++    }  // namespace llm_text
++}  // namespace sd
++
++#endif  // __SD_LLM_GENERATE_H__
+diff --git a/src/model/te/llm.hpp b/src/model/te/llm.hpp
+index e6d5626..553f7bb 100644
+--- a/src/model/te/llm.hpp
++++ b/src/model/te/llm.hpp
+@@ -2207,6 +2207,7 @@ namespace LLM {
+         std::vector<float> pe_vec;
+         std::array<std::vector<int32_t>, 4> pos_embed_idx_data_;
+         std::array<std::vector<float>, 4> pos_embed_weight_data_;
++        ggml_tensor* tied_output_head_ = nullptr;  // PS5SD: tied_output_head()
+ 
+         static ggml_tensor* process_image_common(GGMLRunnerContext* runner_ctx,
+                                                  ggml_tensor* image,
+@@ -2655,6 +2656,50 @@ namespace LLM {
+                                                    input_ids.dim() + 1);
+         }
+ 
++        // PS5SD: text generation (src/llm_generate.cpp). The output head of a model
++        // whose head is tied to its token embedding (Qwen3 up to 4B, Qwen3-VL 2B and
++        // 4B): model.embed_tokens.weight, which the runner loads anyway. The caller
++        // checks that the head is tied. Null when the weight is missing.
++        ggml_tensor* tied_output_head() {
++            if (tied_output_head_ == nullptr) {
++                std::map<std::string, ggml_tensor*> tensors;
++                get_param_tensors(tensors, "llm");
++                auto it = tensors.find("llm.model.embed_tokens.weight");
++                if (it != tensors.end()) {
++                    tied_output_head_ = it->second;
++                }
++            }
++            return tied_output_head_;
++        }
++
++        // PS5SD: the logits [vocab_size] of one position of input_ids: the hidden
++        // state after the final norm times the tied head. Only that position goes
++        // through the head. The position is an input of the graph, so steps whose
++        // input has one length build one graph and reuse one compute buffer. The
++        // runner stays started between calls (the caller ends it); empty on failure,
++        // last_compute_status() says why.
++        sd::Tensor<float> compute_logits(const int n_threads,
++                                         const sd::Tensor<int32_t>& input_ids,
++                                         int position) {
++            ggml_tensor* head = tied_output_head();
++            if (head == nullptr || position < 0 || position >= input_ids.numel()) {
++                return {};
++            }
++            int32_t index  = position;
++            auto get_graph = [&]() -> ggml_cgraph* {
++                ggml_cgraph* gf = build_graph(input_ids, sd::Tensor<float>(), {}, {}, {}, {}, false);
++                ggml_tensor* h  = ggml_graph_node(gf, -1);  // [hidden_size, n_tokens, 1]
++                h               = ggml_reshape_2d(compute_ctx, h, h->ne[0], h->ne[1] * h->ne[2]);
++                ggml_tensor* at = ggml_new_tensor_1d(compute_ctx, GGML_TYPE_I32, 1);
++                set_backend_tensor_data(at, &index);
++                h                   = ggml_get_rows(compute_ctx, h, at);  // [hidden_size, 1]
++                ggml_tensor* logits = ggml_mul_mat(compute_ctx, head, h);  // [vocab_size, 1]
++                ggml_build_forward_expand(gf, logits);
++                return gf;
++            };
++            return take_or_empty(GGMLRunner::compute(get_graph, n_threads, false));
++        }
++
+         // LLaDA-Image's QueryFormer consumes the raw token embeddings before the backbone runs,
+         // so it needs the embedding lookup on its own.
+         sd::Tensor<float> compute_input_embeds(const int n_threads,
+diff --git a/src/stable-diffusion.cpp b/src/stable-diffusion.cpp
+index 2b9c83c..867faa3 100644
+--- a/src/stable-diffusion.cpp
++++ b/src/stable-diffusion.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include "core/ggml_extend.h"
+ #include "core/util.h"
++#include "llm_generate.h"
+ #include "pipeline/diffusion_engine.h"
+ #include "pipeline/generation.h"
+ #include "pipeline/request.h"
+@@ -886,6 +887,42 @@ SD_API bool generate_video(sd_ctx_t* sd_ctx,
+     return true;
+ }
+ 
++// PS5SD: text generation (src/llm_generate.cpp).
++void sd_llm_generate_params_init(sd_llm_generate_params_t* params) {
++    if (params == nullptr) {
++        return;
++    }
++    *params             = {};
++    params->max_tokens  = 200;
++    params->temperature = 0.7f;
++    params->top_p       = 0.8f;
++    params->seed        = -1;
++}
++
++const char* sd_llm_status_name(enum sd_llm_status_t status) {
++    static const char* const names[] = {
++        "ok", "no_llm", "unsupported", "busy", "cancelled", "out_of_memory", "invalid_argument", "failed",
++    };
++    return status >= 0 && status < SD_LLM_STATUS_COUNT ? names[status] : "failed";
++}
++
++enum sd_llm_status_t sd_llm_generate_supported(sd_ctx_t* sd_ctx, sd_llm_info_t* info) {
++    return sd::llm_text::supported(sd_ctx != nullptr ? sd_ctx->sd : nullptr, info);
++}
++
++enum sd_llm_status_t sd_llm_generate(sd_ctx_t* sd_ctx,
++                                     const sd_llm_generate_params_t* params,
++                                     sd_llm_result_t* result) {
++    return sd::llm_text::generate(sd_ctx != nullptr ? sd_ctx->sd : nullptr, params, result);
++}
++
++void sd_llm_result_free(sd_llm_result_t* result) {
++    if (result != nullptr) {
++        free(result->text);
++        result->text = nullptr;
++    }
++}
++
+ SD_API void free_sd_images(sd_image_t* result_images, int num_images) {
+     if (result_images == nullptr) {
+         return;
+diff --git a/src/tokenizers/bpe_tokenizer.cpp b/src/tokenizers/bpe_tokenizer.cpp
+index ca86d65..ea9aad2 100644
+--- a/src/tokenizers/bpe_tokenizer.cpp
++++ b/src/tokenizers/bpe_tokenizer.cpp
+@@ -250,3 +250,34 @@ bool BPETokenizer::encode(const std::string& text, std::vector<int>& result, on_
+ std::string BPETokenizer::decode_token(int token_id) const {
+     return utf32_to_utf8(decoder.at(token_id));
+ }
++
++// PS5SD: text generation (bpe_tokenizer.h).
++int BPETokenizer::token_id(const std::string& text) const {
++    auto it = encoder.find(utf8_to_utf32(text));
++    return it == encoder.end() ? -1 : it->second;
++}
++
++int BPETokenizer::token_table_end() const {
++    return decoder.empty() ? 0 : decoder.rbegin()->first + 1;
++}
++
++bool BPETokenizer::append_token_bytes(int token_id, std::string& out) const {
++    auto it = decoder.find(token_id);
++    if (it == decoder.end()) {
++        return false;
++    }
++    if (is_special_token(utf32_to_utf8(it->second))) {
++        return false;
++    }
++    if (!byte_level_bpe) {
++        out += utf32_to_utf8(it->second);
++        return true;
++    }
++    for (char32_t c : it->second) {
++        auto b = byte_decoder.find(std::u32string(1, c));
++        if (b != byte_decoder.end()) {
++            out.push_back(static_cast<char>(b->second));
++        }
++    }
++    return true;
++}
+diff --git a/src/tokenizers/bpe_tokenizer.h b/src/tokenizers/bpe_tokenizer.h
+index 135dcfa..dbe7ebd 100644
+--- a/src/tokenizers/bpe_tokenizer.h
++++ b/src/tokenizers/bpe_tokenizer.h
+@@ -41,6 +41,19 @@ public:
+     virtual ~BPETokenizer() = default;
+ 
+     bool encode(const std::string& text, std::vector<int>& tokens, on_new_token_cb_t on_new_token_cb = nullptr, std::string* error = nullptr) override;
++
++    // PS5SD: for text generation (llm_generate.cpp). decode() above gives the
++    // byte-to-unicode stand-ins of a byte-level BPE (U+0120 for a space); a text
++    // encoder never needs more. These give the bytes themselves.
++    bool is_byte_level() const { return byte_level_bpe; }
++    // The id of a token written as text ("<|im_end|>"), or -1.
++    int token_id(const std::string& text) const;
++    // One past the highest id the table knows. An embedding may have more rows.
++    int token_table_end() const;
++    // Appends the bytes of token_id to out: false for an id the table does not
++    // know, and for a special token (nothing is appended then). A character of
++    // several bytes may be split over two tokens, so out may end inside one.
++    bool append_token_bytes(int token_id, std::string& out) const;
+ };
+ 
+ #endif  // __SD_TOKENIZERS_BPE_TOKENIZER_H__
+-- 
+2.43.0
+

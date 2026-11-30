@@ -40,12 +40,15 @@
     es.addEventListener('progress', function (e) {
       var d = readEvent(e);
       if (d && d.job && d.job === st.job) pollSoon();
+      // a text job (Enhance, 09i) has tokens for steps and no preview: only the page that asked shows it
+      else if (d && d.job && d.kind === 'txt_gen') enhProgress(d);
       // the job this page follows waits: the one that runs before it is shown
       else if (d && d.job) aheadStep(d.job, d.step, d.steps);
     });
     es.addEventListener('job', function (e) {
       var d = readEvent(e);
       if (d && d.id === st.job) pollSoon();
+      if (d && enh.job && d.id === enh.job) enhLater(0);
       // a run that worked counts for the memory hint, also in the middle of a queue
       if (d && d.status === 'completed') scheduleFit();
     });

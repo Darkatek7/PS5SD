@@ -130,6 +130,7 @@
   function persist() {
     growPrompt();
     drawWildHint();
+    enhPromptChanged();
     save('prompt', $('prompt').value);
     save('neg', $('neg').value);
     save('set.' + (st.mkey || '_'), JSON.stringify(getForm()));

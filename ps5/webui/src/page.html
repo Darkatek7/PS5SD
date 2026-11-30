@@ -128,10 +128,17 @@
       <p class="hint" id="rand-text"></p>
       <div class="linkrow"><button type="button" class="linkbtn" id="rand-change" aria-controls="phist">Change the collections</button><button type="button" class="linkbtn" id="rand-off">Turn off</button></div>
     </div>
+    <div class="enhnote" id="enh-note" style="display:none">
+      <span class="hint" id="enh-text" aria-live="polite"></span>
+      <button type="button" class="linkbtn" id="enh-stop" style="display:none">Stop</button>
+      <button type="button" class="linkbtn" id="enh-undo" style="display:none" title="Put your own prompt back">Undo</button>
+      <button type="button" class="info" data-help="help-enhance" aria-label="More about Enhance">&#9432;</button>
+    </div>
     <p class="hint" id="wild-hint" style="display:none"><span id="wild-text"></span> <button type="button" class="info" data-help="help-wildcards" aria-label="More about wildcards">&#9432;</button></p>
     <div class="linkrow">
       <button type="button" class="linkbtn" id="neg-toggle" aria-expanded="false" aria-controls="neg-box">+ Negative prompt</button>
       <span class="fill"></span>
+      <button type="button" class="linkbtn" id="prompt-enhance" style="display:none" title="The model's text encoder writes a fuller prompt from yours. Once more: another version">Enhance</button>
       <button type="button" class="linkbtn" id="prompt-hist" aria-expanded="false" aria-controls="phist" style="display:none" title="The last prompts, kept on the console">History</button>
       <button type="button" class="linkbtn" id="prompt-books" aria-expanded="false" aria-controls="phist" style="display:none" title="Lists of prompts or words; __name__ in a prompt picks one">Collections</button>
       <button type="button" class="linkbtn" id="prompt-save" aria-expanded="false" aria-controls="bk-savebox" style="display:none" title="Keep this prompt in a collection">Save prompt</button>
@@ -743,6 +750,9 @@
     <p><b>Collections</b> under the prompt opens the lists. The search box above them finds collections by name and by their entries (all the words you type, in any order, each at the start of a word: <code>red</code> finds red and reddish, not colored); only the collections that match are shown, and a collection whose name does not match lists only the entries that do. <b>Tick all</b> and <b>Tick none</b> then act on the shown collections. Pick one, then <b>Use</b> puts an entry into the prompt (and its negative prompt, if it has one), <b>⋯</b> edits or deletes it. <b>Use a random entry</b> puts a random entry into the prompt now, <b>Insert __name__</b> puts the placeholder at the cursor. <b>Save prompt</b> keeps the prompt and the negative prompt as you typed them (the placeholders, not an expansion) in a collection; <code>saved</code> is the default. <b>Import .txt</b> reads a Dynamic Prompts wildcard file: one entry per line, empty lines and lines that start with <code>#</code> skipped; the file name gives the collection's name, and when it is there you can add to it or give a new name. <b>Export .txt</b> saves <code>&lt;name&gt;.txt</code> with one line per entry (a line break inside an entry becomes a space; negative prompts are not in the file). A collection holds at most 2000 entries, and there can be 200.</p>
     <p><b>Random prompt for each image</b> (at the top of the Collections tab) takes a random entry of the collections you tick as the prompt of each image, instead of the prompt box. Every entry of the ticked collections is as likely as any other, and its <code>{a|b}</code>, <code>__names__</code> and <code>__lora__</code> are expanded as usual. The entry's negative prompt comes first, then the one you typed. Each image keeps the entry it took, so <b>Use all</b> gives that entry back (and turns Random prompt off, as <b>Use</b> does). The ticks and the switch are kept in this browser.</p>
     <p><b>History</b> under the prompt lists the last 50 prompts, with their negative prompts and models. A click puts one back (the negative prompt too), the <b>×</b> removes one. The list is kept on the console, so every browser and device has it. A prompt with a placeholder is kept as you typed it.</p>
+    <h2 id="help-enhance">Enhance: a fuller prompt</h2>
+    <p><b>Enhance</b> under the prompt lets the model's own text encoder write a fuller prompt from yours: the subject, the setting, the style, the light and the composition, in one paragraph in English. It takes about half a minute. Nothing is downloaded for it and nothing leaves the console. The text is written as a job in the queue, so it waits while an image is made, and <b>Stop</b> ends it. <b>Undo</b> gives your prompt back, and Enhance once more writes another version of it.</p>
+    <p>The button is there for the models whose text encoder is a chat model: Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein and Krea 2. The other models have no such encoder (SDXL, SD 1.5, Anima) or one this cannot write with yet (FLUX.2 Klein 9B, MOSS-Image). Words in quotation marks stay as they are, so a sign keeps its text. A prompt with <code>{a|b}</code> or a <code>__name__</code> is not rewritten; <code>__lora__</code> stays as typed. With <b>Random prompt for each image</b> on, the prompt box is not used, so there is nothing to enhance.</p>
     <h2 id="help-extend">Extend a picture</h2>
     <p>Start from an image (or press Edit on one of the gallery), then <b>Extend</b>: pick 128 to 512 px for each side that should grow and press Extend. The page puts the picture on a larger canvas, fills the new part with the colours of the edge and masks it, a little way into the picture too, so the join blends. Say in the prompt what should be there and press Generate. The strength goes to 1, and the picture keeps its own pixels (<b>Only the masked area</b>); the part that is made reaches as far into the picture as the new part is wide, so the model sees what it continues. <b>Undo the last</b> takes the last extension back. A picture can grow to 4096 px on a side.</p>
     <h2 id="help-nokeep">Images that are not kept</h2>
@@ -1001,6 +1011,7 @@
 @@include js/09f-wildcards.js
 @@include js/09g-prompt-history.js
 @@include js/09h-prompt-books.js
+@@include js/09i-enhance.js
 @@include js/10-controls.js
 @@include js/10b-create-layout.js
 @@include js/11-help.js

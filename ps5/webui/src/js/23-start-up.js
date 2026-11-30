@@ -221,6 +221,7 @@
     $('ph-clear').onclick = clearHistory;
     loadPromptHistory();
     initPromptBooks();
+    initEnhance();
     $('prompt-copy').onclick = function () { copyText($('prompt').value, 'The prompt'); };
     $('neg-copy').onclick = function () { copyText($('neg').value, 'The negative prompt'); };
     show('prompt-paste', canPaste(), 'inline-block');

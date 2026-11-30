@@ -31,8 +31,10 @@
             drawCount();
             summary();
             applyVideoMode(caps);
+            enhCaps(caps.text_generation || null);   // Enhance (09i): whether the model writes text
           } else {
             applyVideoMode(null);
+            enhCaps(null);
           }
           if (c1 === 200) samplerNames = names(samplers);
           fill($('sampler'), names(samplers));

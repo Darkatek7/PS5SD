@@ -917,6 +917,7 @@ The `model` of a request (a field of the JSON body, or of `/v1/images/edits`' fo
 | `GET /sdcpp/v1/capabilities` | the defaults and what the server supports; `model.ref_image_preset` names how the loaded model takes reference images (see [Edit by the prompt](#edit-by-the-prompt)) |
 | `POST /sdcpp/v1/img_gen` | queue an image job: `202 {"id", "status", ...}`; `429` `queue_full` when the queue is full |
 | `POST /sdcpp/v1/vid_gen` | queue a video job (video models only) |
+| `POST /sdcpp/v1/txt_gen` | since 1.11.0: queue a text job, written by the loaded model's text encoder; see [Text from the text encoder](#text-from-the-text-encoder) |
 | `GET /sdcpp/v1/jobs/<id>` | the job: `status` is `queued`, `generating`, `completed`, `failed` or `cancelled`; the images, or the video, are in `result` |
 | `POST /sdcpp/v1/jobs/<id>/cancel` | cancel it; see "Jobs" above |
 | `POST /sdcpp/v1/upscale` | upscale an image with an upscaler model; see "Hires fix and upscaling" |
@@ -999,6 +1000,45 @@ curl http://<console>:7860/sdcpp/v1/img_gen -H 'Content-Type: application/json' 
 ```
 
 The answer is a job, as for any `img_gen`: poll `GET /sdcpp/v1/jobs/<id>` for the image.
+
+### Text from the text encoder
+
+Since 1.11.0. The text encoders of Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein and Krea 2 are whole language
+models (Qwen3 4B, Qwen3-VL 4B). `POST /sdcpp/v1/txt_gen` lets the one that is loaded write text, so it needs
+no model of its own and no more memory for weights. The web UI's **Enhance** uses it.
+
+```sh
+curl http://<console>:7860/sdcpp/v1/txt_gen -H 'Content-Type: application/json' -d '{
+  "messages": [
+    {"role": "system", "content": "You expand short image prompts. Return only the prompt."},
+    {"role": "user", "content": "a cat on a roof"}],
+  "max_tokens": 120}'
+```
+
+- `messages`: the chat, each `{"role", "content"}` with the role `system`, `user` or `assistant`; at least one
+  `user` message, at most 8000 characters together.
+- `max_tokens`: 1 to 512 (200). `temperature`: 0 to 2 (0.7); 0 always takes the most likely token. `top_p`:
+  above 0, at most 1 (0.8). `seed`: -1 (a new one each run).
+- The answer is `202` with a job of the kind `txt_gen`, in the queue of the images: it waits behind a running
+  image, and an image waits behind it. `GET /sdcpp/v1/jobs/<id>` gives, when it is `completed`,
+  `"result": {"text", "tokens", "prompt_tokens", "ms", "finish_reason"}`; `finish_reason` is `stop` (the model
+  ended its answer) or `length` (`max_tokens` reached). While it runs, `progress` counts the tokens. A cancel
+  stops it before the next token.
+- `400` `invalid_request` for a bad body. `422` `llm_unavailable` when the loaded model cannot write text; the
+  message says why (SDXL has CLIP, not a language model; Qwen3 8B and Qwen3.5 9B have an output head that the
+  text encoder's file leaves out or that PS5SD does not load; Anima's Qwen3 0.6B Base is a base model, which
+  continues text and answers no chat). `503` `standby` when no model is loaded.
+- The messages and `max_tokens` together may be at most 2048 tokens. A job with more fails with
+  `invalid_request`.
+- `GET /sdcpp/v1/capabilities` has `"text_generation": {"available", "llm": {"arch", "name", "size",
+  "instruct"}, "reason", "limits", "defaults"}`. `available` says whether the loaded model can write, and
+  `reason` why not. `instruct` is `false` for a Base model, which is not `available`.
+- A text job saves no file and does not show in the gallery.
+- On the console, Qwen3 4B and Qwen3-VL 4B (Q4_K_M) write about 3 tokens a second while the messages and
+  `max_tokens` together stay under 256 tokens. The whole chat is computed again for each token, so a long one
+  is slower: 1.7 tokens a second at 576 tokens, 0.9 at 1088, 0.5 at 2048
+  ([CONSOLE.md](CONSOLE.md#text-from-the-text-encoder-and-enhance-2026-11-30)). So keep `max_tokens` near
+  what the answer needs.
 
 ## Hires fix and upscaling
 

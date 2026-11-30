@@ -680,6 +680,10 @@
   .randnote { margin: 0.35rem 0 0.2rem; }
   .randnote .hint { margin: 0; }
   .randnote .linkrow { margin-top: 0; }
+  /* Enhance (09i): what it does now, with Stop or Undo, on one line under the prompt */
+  .enhnote { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.7rem; margin: 0.35rem 0 0; }
+  .enhnote .hint { margin: 0; flex: 1 1 0; min-width: 8rem; }
+  .enhnote .linkbtn { margin: 0; min-height: 2rem; }
   textarea#prompt:disabled { opacity: 0.55; cursor: not-allowed; }
   .bkwrap { border-bottom: 1px solid var(--border); }
   .bkwrap:last-child { border-bottom: 0; }

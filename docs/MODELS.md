@@ -633,6 +633,32 @@ washed out, with or without more steps, while the same sizes from a picture are 
 prompt, Wan 2.1 is faster. The preset uses the model's own settings: CFG 5, flow shift 5, 24 frames per
 second. After the 1280x704 run, 2.48 GiB were free in one block; longer videos at that size are not measured.
 
+## Enhance: a fuller prompt
+
+**Enhance** under the prompt turns a few words into a full prompt: "a cat on a roof" becomes a paragraph
+with the cat, the roof, the light, the colours and the composition. The text encoder of the loaded model
+writes it, so nothing is downloaded and nothing leaves the console. It takes about half a minute (24 to 39 s
+on the test console). The text is a job in the queue: it waits while an image is made, and **Stop** ends it.
+**Undo** gives your prompt back, and Enhance once more writes another version of your prompt.
+
+| Model | Its text encoder | Enhance |
+|---|---|---|
+| Z-Image Turbo, FLUX.2 Klein 4B | Qwen3 4B | yes |
+| FLUX.3 Klein, Krea 2 | Qwen3-VL 4B | yes |
+| FLUX.2 Klein 9B | Qwen3 8B | no: its file has an output head of its own, which PS5SD cannot write with yet |
+| MOSS-Image | Qwen3.5 9B | no: an output head and a tokenizer of its own |
+| Anima | Qwen3 0.6B Base | no: a base model, which continues text and answers no chat |
+| SDXL, SD 1.5 | CLIP | no: not a language model |
+
+- The answer is in English, whatever language your prompt is in.
+- Words in quotation marks stay letter for letter: `a sign that says "OBST 2 EURO"` keeps its sign.
+- `__lora__` and `__lora:NAME__` stay as typed. A prompt with `{a|b}` or a `__name__` is not rewritten, and
+  with **Random prompt for each image** on there is no prompt to enhance.
+- The button shows only while the loaded model can write. Your own preset can too when its `--llm` file is a
+  Qwen3 or Qwen3-VL of 4B: the catalog's GGUF files, or a file that is not quantized (Comfy-Org's
+  `qwen_3_4b.safetensors`, 8 GB, took 60 s for a prompt).
+- A program can use the same engine: [API.md](API.md#text-from-the-text-encoder).
+
 ## Inpainting
 
 Inpainting changes only a part of an image: on the Create tab, **Start from an image** (or **Edit** on any

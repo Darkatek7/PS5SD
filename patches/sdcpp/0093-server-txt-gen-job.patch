@@ -1,0 +1,561 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ps5sd <ps5sd@localhost>
+Date: Sun, 29 Nov 2026 20:30:00 +0100
+Subject: [PATCH] server: POST /sdcpp/v1/txt_gen, a text job in the queue of the images
+
+POST /sdcpp/v1/txt_gen takes chat messages and writes the answer with the
+loaded model's text encoder (sd_llm_generate, the patch before). It is a
+job of the kind txt_gen in the queue of the images: it waits behind a
+running image, an image waits behind it, and GET /sdcpp/v1/jobs/<id>, the
+cancel route, the job lists, the events and sd_server_jobs_pending() treat
+it like any other job. A finished job's result is {"text", "tokens",
+"prompt_tokens", "ms", "finish_reason"}. A cancel stops it before the next
+token.
+
+- The body: "messages" (system, user or assistant, at least one user
+  message, at most 8000 characters together), "max_tokens" 1 to 512
+  (200), "temperature" 0 to 2 (0.7), "top_p" (0.8), "seed" (-1). A bad
+  body is 400 invalid_request. In standby the model gate answers 503
+  standby, as for img_gen.
+- The server asks sd_llm_generate_supported() once after each load and
+  keeps the answer. /sdcpp/v1/capabilities gives it as "text_generation":
+  {"available", "llm": {"arch", "name", "size", "instruct"}, "reason",
+  "limits", "defaults"}. When the model cannot write text, txt_gen answers
+  422 llm_unavailable with the library's reason; a job whose model was
+  switched before it ran fails with the same code.
+- A text job is not an ActivityJob: the application's hooks are about
+  images (the dashboard would say "image sent"). Its progress goes to the
+  job ("writing", tokens) and to the progress event, with the kind txt_gen.
+---
+ examples/server/async_jobs.cpp   |  123 ++++++++++++++++++++++++++++++++
+ examples/server/async_jobs.h     |   32 ++++++++
+ examples/server/events.cpp       |    2 -
+ examples/server/gallery.cpp      |    2 -
+ examples/server/main.cpp         |   31 +++++++-
+ examples/server/model_catalog.h  |    3 +
+ examples/server/routes_sdcpp.cpp |  145 ++++++++++++++++++++++++++++++++++++++
+ 7 files changed, 332 insertions(+), 6 deletions(-)
+
+diff --git a/examples/server/async_jobs.cpp b/examples/server/async_jobs.cpp
+index 52fd6ba..c1a203d 100644
+--- a/examples/server/async_jobs.cpp
++++ b/examples/server/async_jobs.cpp
+@@ -105,6 +105,9 @@ static bool run_once_more_after(AsyncJobManager* manager, AsyncGenerationJob& jo
+ }
+ 
+ static void set_preview_callback(AsyncGenerationJob& job) {
++    if (job.kind == AsyncJobKind::TxtGen) {
++        return;  // PS5SD: no image to preview
++    }
+     preview_t mode = str_to_preview(job.kind == AsyncJobKind::ImgGen
+                                         ? job.img_gen.preview_mode.c_str()
+                                         : job.vid_gen.preview_mode.c_str());
+@@ -183,11 +186,30 @@ const char* async_job_kind_name(AsyncJobKind kind) {
+             return "img_gen";
+         case AsyncJobKind::VidGen:
+             return "vid_gen";
++        case AsyncJobKind::TxtGen:
++            return "txt_gen";
+         default:
+             return "img_gen";
+     }
+ }
+ 
++const std::string& async_job_prompt(const AsyncGenerationJob& job) {
++    static const std::string empty;
++    switch (job.kind) {
++        case AsyncJobKind::VidGen:
++            return job.vid_gen.gen_params.prompt;
++        case AsyncJobKind::TxtGen:
++            for (auto it = job.txt_gen.messages.rbegin(); it != job.txt_gen.messages.rend(); ++it) {
++                if (it->first == "user") {
++                    return it->second;
++                }
++            }
++            return empty;
++        default:
++            return job.img_gen.gen_params.prompt;
++    }
++}
++
+ const char* async_job_status_name(AsyncJobStatus status) {
+     switch (status) {
+         case AsyncJobStatus::Queued:
+@@ -269,6 +291,7 @@ bool cancel_queued_job(AsyncJobManager& manager, AsyncGenerationJob& job) {
+     job.result_media_mime_type.clear();
+     job.result_frame_count = 0;
+     job.result_fps         = 0;
++    job.result_text.clear();
+     job.error_code         = "cancelled";
+     job.error_message      = "job cancelled by client";
+     finish_job_progress(job);
+@@ -317,7 +340,15 @@ json make_async_job_json(const AsyncJobManager& manager, const AsyncGenerationJo
+     }
+ 
+     if (job.status == AsyncJobStatus::Completed) {
+-        if (job.kind == AsyncJobKind::VidGen) {
++        if (job.kind == AsyncJobKind::TxtGen) {
++            result["result"] = {
++                {"text", job.result_text},
++                {"tokens", job.result_tokens},
++                {"prompt_tokens", job.result_prompt_tokens},
++                {"ms", job.result_ms},
++                {"finish_reason", job.result_finish_reason},
++            };
++        } else if (job.kind == AsyncJobKind::VidGen) {
+             result["result"] = {
+                 {"output_format", job.vid_gen.output_format},
+                 {"mime_type", job.result_media_mime_type},
+@@ -617,6 +648,93 @@ bool execute_vid_gen_job(ServerRuntime& runtime,
+     return true;
+ }
+ 
++// PS5SD: a txt_gen job: sd_llm_generate() with the text encoder of the loaded
++// model, in the same queue and under the same lock as an image. Not an
++// ActivityJob: the application's hooks show images (a text job would end as
++// "image sent"); the progress goes to the job and the event stream as tokens.
++struct TxtGenProgress {
++    AsyncGenerationJob* job;
++    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
++};
++
++static bool txt_gen_on_text(const char*, size_t, void* data) {
++    auto& p = *static_cast<TxtGenProgress*>(data);
++    int64_t done = 0;
++    {
++        std::lock_guard<std::mutex> lock(p.job->progress_mutex);
++        done = p.job->progress.completed;
++    }
++    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - p.started).count();
++    sd_events_progress(static_cast<int>(done), p.job->txt_gen.max_tokens, done > 0 ? static_cast<float>(secs / done) : 0.f);
++    return !p.job->cancel_requested.load();  // a cancel stops the run before the next token
++}
++
++bool execute_txt_gen_job(ServerRuntime& runtime,
++                         AsyncGenerationJob& job,
++                         std::string& error_code,
++                         std::string& error_message) {
++    std::vector<sd_llm_message_t> messages;
++    for (const auto& m : job.txt_gen.messages) {
++        messages.push_back({m.first.c_str(), m.second.c_str()});
++    }
++    sd_llm_generate_params_t params;
++    sd_llm_generate_params_init(&params);
++    params.messages      = messages.data();
++    params.message_count = static_cast<int>(messages.size());
++    params.max_tokens    = job.txt_gen.max_tokens;
++    params.temperature   = job.txt_gen.temperature;
++    params.top_p         = job.txt_gen.top_p;
++    params.seed          = job.txt_gen.seed;
++    TxtGenProgress progress{&job};
++    params.on_text       = txt_gen_on_text;
++    params.on_text_data  = &progress;
++
++    sd_llm_result_t result;
++    {
++        std::lock_guard<std::mutex> lock(*runtime.sd_ctx_mutex);
++        if (job.cancel_requested.load()) {
++            return false;
++        }
++        sd_server_failure_log_begin();  // the reason of a failure is this job's, not an earlier image's
++        JobCancellationMonitor cancellation(runtime.sd_ctx, job);
++        JobCallbacksGuard callbacks(runtime.sd_ctx, job);
++        sd_events_progress(0, job.txt_gen.max_tokens, 0.f);  // not the last image's steps
++        progress.started = std::chrono::steady_clock::now();
++        sd_llm_generate(runtime.sd_ctx, &params, &result);
++    }
++    const bool ok = result.status == SD_LLM_OK;
++    if (ok) {
++        job.result_text          = result.text != nullptr ? result.text : "";
++        job.result_tokens        = result.tokens;
++        job.result_prompt_tokens = result.prompt_tokens;
++        job.result_ms            = result.ms;
++        job.result_finish_reason = result.finish_reason != nullptr ? result.finish_reason : "";
++    } else {
++        switch (result.status) {
++            case SD_LLM_NO_LLM:
++            case SD_LLM_UNSUPPORTED:
++                error_code = "llm_unavailable";  // the model was switched after the request
++                break;
++            case SD_LLM_OUT_OF_MEMORY:
++                error_code = "out_of_memory";
++                break;
++            case SD_LLM_INVALID_ARGUMENT:
++                error_code = "invalid_request";  // the messages are too many tokens
++                break;
++            case SD_LLM_CANCELLED:
++                error_code = "cancelled";
++                break;
++            default:
++                error_code = "generation_failed";
++                break;
++        }
++        error_message = result.error[0] != '\0' ? result.error : "text generation failed";
++        LOG_WARN("job %s: %s", job.id.c_str(), error_message.c_str());
++    }
++    sd_llm_result_free(&result);
++    return ok;
++}
++
+ void async_job_worker(ServerRuntime& runtime) {
+     AsyncJobManager& manager = *runtime.async_job_manager;
+ 
+@@ -679,6 +797,8 @@ void async_job_worker(ServerRuntime& runtime) {
+                 error_message = "no model is loaded; pick or download one in the web UI, tab Models";
+             } else if (job->kind == AsyncJobKind::ImgGen) {
+                 ok = execute_img_gen_job(runtime, manager, *job, output_images, output_info, error_message);
++            } else if (job->kind == AsyncJobKind::TxtGen) {
++                ok = execute_txt_gen_job(runtime, *job, error_code, error_message);
+             } else if (job->kind == AsyncJobKind::VidGen) {
+                 ok = execute_vid_gen_job(runtime,
+                                          *job,
+@@ -740,6 +860,7 @@ void async_job_worker(ServerRuntime& runtime) {
+                 job->result_media_mime_type.clear();
+                 job->result_frame_count = 0;
+                 job->result_fps         = 0;
++                job->result_text.clear();
+             }
+ 
+             purge_expired_jobs(manager);
+diff --git a/examples/server/async_jobs.h b/examples/server/async_jobs.h
+index b62a770..01c2f72 100644
+--- a/examples/server/async_jobs.h
++++ b/examples/server/async_jobs.h
+@@ -9,6 +9,7 @@
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
++#include <utility>
+ #include <vector>
+ 
+ 
+@@ -17,6 +18,7 @@
+ enum class AsyncJobKind {
+     ImgGen,
+     VidGen,
++    TxtGen,  // PS5SD: text from the model's text encoder (POST /sdcpp/v1/txt_gen)
+ };
+ 
+ enum class AsyncJobStatus {
+@@ -28,6 +30,10 @@ enum class AsyncJobStatus {
+ };
+ 
+ const char* async_job_kind_name(AsyncJobKind kind);
++struct AsyncGenerationJob;
++// PS5SD: the text a job shows as its prompt in the job lists: the prompt of an
++// image or a video, the last user message of a txt_gen job.
++const std::string& async_job_prompt(const AsyncGenerationJob& job);
+ const char* async_job_status_name(AsyncJobStatus status);
+ 
+ struct AsyncJobProgress {
+@@ -41,6 +47,19 @@ struct AsyncJobProgress {
+     std::chrono::steady_clock::time_point finished{};
+ };
+ 
++// PS5SD: a txt_gen job: chat messages for sd_llm_generate(). The route checks
++// the limits (k_txt_gen_*).
++struct TxtGenJobRequest {
++    std::vector<std::pair<std::string, std::string>> messages;  // role, content
++    int max_tokens    = 200;
++    float temperature = 0.7f;
++    float top_p       = 0.8f;
++    int64_t seed      = -1;
++};
++
++constexpr int k_txt_gen_max_characters = 8000;  // all contents together, in UTF-8 characters
++constexpr int k_txt_gen_max_tokens     = 512;
++
+ struct AsyncGenerationJob {
+     std::string id;
+     AsyncJobKind kind     = AsyncJobKind::ImgGen;
+@@ -51,12 +70,19 @@ struct AsyncGenerationJob {
+     int64_t completed_at = 0;
+     ImgGenJobRequest img_gen;
+     VidGenJobRequest vid_gen;
++    TxtGenJobRequest txt_gen;  // PS5SD
+     std::vector<std::string> result_images_b64;
+     json result_generation_info;
+     std::string result_media_b64;
+     std::string result_media_mime_type;
+     int result_frame_count = 0;
+     int result_fps         = 0;
++    // PS5SD: a txt_gen job's result
++    std::string result_text;
++    int result_tokens        = 0;
++    int result_prompt_tokens = 0;
++    int64_t result_ms        = 0;
++    std::string result_finish_reason;
+     std::string error_code;
+     std::string error_message;
+     mutable std::mutex progress_mutex;
+@@ -109,4 +135,10 @@ bool execute_vid_gen_job(ServerRuntime& runtime,
+                          int& output_fps,
+                          json& output_info,
+                          std::string& error_message);
++// PS5SD: a txt_gen job. error_code is set when it fails (llm_unavailable,
++// out_of_memory, invalid_request, generation_failed).
++bool execute_txt_gen_job(ServerRuntime& runtime,
++                         AsyncGenerationJob& job,
++                         std::string& error_code,
++                         std::string& error_message);
+ void async_job_worker(ServerRuntime& runtime);
+diff --git a/examples/server/events.cpp b/examples/server/events.cpp
+index 0343ba0..9788e3f 100644
+--- a/examples/server/events.cpp
++++ b/examples/server/events.cpp
+@@ -58,7 +58,7 @@ json job_summary(const AsyncJobManager& manager, const AsyncGenerationJob& job)
+         {"created", job.created_at / 1000},  // seconds, as make_async_job_json gives them
+         {"started", job.started_at == 0 ? json(nullptr) : json(job.started_at / 1000)},
+         {"queue_position", 0},
+-        {"prompt", job.kind == AsyncJobKind::VidGen ? job.vid_gen.gen_params.prompt : job.img_gen.gen_params.prompt},
++        {"prompt", async_job_prompt(job)},
+         {"cancel_requested", job.cancel_requested.load()},
+     };
+     if (job.status == AsyncJobStatus::Queued) {
+diff --git a/examples/server/gallery.cpp b/examples/server/gallery.cpp
+index 749ba29..8ca7aac 100644
+--- a/examples/server/gallery.cpp
++++ b/examples/server/gallery.cpp
+@@ -592,7 +592,7 @@ static json active_jobs_json(const AsyncJobManager& manager) {
+         json j = make_async_job_json(manager, job);
+         j.erase("preview");
+         j.erase("result");
+-        j["prompt"]           = job.kind == AsyncJobKind::VidGen ? job.vid_gen.gen_params.prompt : job.img_gen.gen_params.prompt;
++        j["prompt"]           = async_job_prompt(job);
+         j["cancel_requested"] = job.cancel_requested.load();
+         jobs.push_back(j);
+     }
+diff --git a/examples/server/main.cpp b/examples/server/main.cpp
+index 2ca4961..c5f6f95 100644
+--- a/examples/server/main.cpp
++++ b/examples/server/main.cpp
+@@ -214,6 +214,7 @@ static bool needs_model(const std::string& path) {
+         "/v1/images/",          "/sdapi/v1/txt2img",      "/sdapi/v1/img2img",
+         "/sdapi/v1/loras",      "/sdapi/v1/upscalers",    "/sdcpp/v1/capabilities",
+         "/sdcpp/v1/upscale",    "/sdcpp/v1/img_gen",      "/sdcpp/v1/vid_gen",
++        "/sdcpp/v1/txt_gen",
+     };
+     for (const char* route : k_routes) {
+         if (path.compare(0, std::strlen(route), route) == 0) {
+@@ -297,11 +298,35 @@ static void install_model_gate(httplib::Server& svr, ServerRuntime& rt) {
+ // loads models (sd_server_load). g_model_mutex is held alone.
+ static void note_model_status(ServerRuntime& rt) {
+     ServerModels& models = *rt.models;
++    // PS5SD: whether it can write text (sd_llm_generate_supported reads the LLM's
++    // GGUF header, no weights). No job runs now, so the context is free.
++    json text_generation = {{"available", false}, {"llm", nullptr}, {"reason", "no model is loaded"}};
++    if (rt.sd_ctx != nullptr) {
++        sd_llm_info_t info;
++        const enum sd_llm_status_t status = sd_llm_generate_supported(rt.sd_ctx, &info);
++        json llm                          = nullptr;
++        if (info.arch[0] != '\0') {
++            llm = {{"arch", info.arch},
++                   {"name", info.name},
++                   {"size", info.size[0] != '\0' ? json(info.size) : json(nullptr)},
++                   {"instruct", info.instruct}};
++        }
++        // A Base model (Anima's Qwen3 0.6B Base) continues text and answers no chat: with the chat
++        // template of this route it wrote only repeated symbols on the console, so it counts as "cannot".
++        const bool        can = status == SD_LLM_OK && info.instruct;
++        const std::string why = status != SD_LLM_OK ? std::string(info.reason)
++                                                    : std::string(info.name) + " is a base model: it continues text and does not answer a chat";
++        text_generation = {{"available", can},
++                           {"llm", llm},
++                           {"reason", can ? json(nullptr) : json(why)}};
++        LOG_INFO("text generation: %s%s", can ? info.name : "no, ", can ? "" : why.c_str());
++    }
+     {
+         std::lock_guard<std::mutex> lock(models.status_mutex);
+-        models.active_recipe = nullptr;
+-        models.status        = {{"state", "empty"}, {"recipe", nullptr}, {"models", json::object()},
+-                                {"error", nullptr}, {"load_elapsed_seconds", nullptr}};
++        models.active_recipe   = nullptr;
++        models.status          = {{"state", "empty"}, {"recipe", nullptr}, {"models", json::object()},
++                                  {"error", nullptr}, {"load_elapsed_seconds", nullptr}};
++        models.text_generation = text_generation;
+     }
+     try {
+         initialize_server_models(rt);
+diff --git a/examples/server/model_catalog.h b/examples/server/model_catalog.h
+index 2d210d3..3450477 100644
+--- a/examples/server/model_catalog.h
++++ b/examples/server/model_catalog.h
+@@ -44,6 +44,9 @@ struct ServerModels {
+     json active_recipe  = nullptr;
+     json catalog_errors = json::array();
+     json status         = {{"state", "empty"}, {"recipe", nullptr}, {"models", json::object()}, {"error", nullptr}, {"load_elapsed_seconds", nullptr}};
++    // PS5SD: whether the loaded model can write text (POST /sdcpp/v1/txt_gen), asked once
++    // after each load (main.cpp, note_model_status); under status_mutex.
++    json text_generation = {{"available", false}, {"llm", nullptr}, {"reason", "no model is loaded"}};
+ };
+ 
+ void refresh_model_catalog(ServerRuntime& runtime);
+diff --git a/examples/server/routes_sdcpp.cpp b/examples/server/routes_sdcpp.cpp
+index 98d7ac8..3358d96 100644
+--- a/examples/server/routes_sdcpp.cpp
++++ b/examples/server/routes_sdcpp.cpp
+@@ -445,9 +445,91 @@ static json make_capabilities_json(ServerRuntime& runtime) {
+     result["upscalers"]              = available_upscalers;
+     result["upscale"]                = have_upscaler_models;
+     result["preview_modes"]          = make_preview_modes_json();
++    // PS5SD: POST /sdcpp/v1/txt_gen with the loaded model's text encoder
++    {
++        std::lock_guard<std::mutex> lock(runtime.models->status_mutex);
++        result["text_generation"] = runtime.models->text_generation;
++    }
++    result["text_generation"]["limits"]   = {{"max_characters", k_txt_gen_max_characters},
++                                             {"min_tokens", 1},
++                                             {"max_tokens", k_txt_gen_max_tokens}};
++    result["text_generation"]["defaults"] = {{"max_tokens", 200}, {"temperature", 0.7}, {"top_p", 0.8}, {"seed", -1}};
+     return result;
+ }
+ 
++// PS5SD: the body of POST /sdcpp/v1/txt_gen. False with a message for a 400.
++static bool parse_txt_gen_request(const json& body, TxtGenJobRequest& request, std::string& error) {
++    if (!body.is_object()) {
++        error = "the body is a JSON object";
++        return false;
++    }
++    if (!body.contains("messages") || !body["messages"].is_array() || body["messages"].empty()) {
++        error = "messages is a list of {\"role\", \"content\"} objects, at least one";
++        return false;
++    }
++    size_t characters = 0;
++    bool has_user     = false;
++    for (const auto& m : body["messages"]) {
++        if (!m.is_object() || !m.contains("role") || !m["role"].is_string() || !m.contains("content") ||
++            !m["content"].is_string()) {
++            error = "each message has a string role and a string content";
++            return false;
++        }
++        const std::string role = m["role"].get<std::string>();
++        if (role != "system" && role != "user" && role != "assistant") {
++            error = "a message's role is system, user or assistant";
++            return false;
++        }
++        has_user                  = has_user || role == "user";
++        const std::string content = m["content"].get<std::string>();
++        for (unsigned char c : content) {
++            characters += (c & 0xC0) != 0x80;  // UTF-8 characters, not bytes
++        }
++        request.messages.emplace_back(role, content);
++    }
++    if (!has_user) {
++        error = "messages has no user message";
++        return false;
++    }
++    if (characters > static_cast<size_t>(k_txt_gen_max_characters)) {
++        error = "the messages are " + std::to_string(characters) + " characters; at most " +
++                std::to_string(k_txt_gen_max_characters);
++        return false;
++    }
++    if (body.contains("max_tokens")) {
++        const json& v = body["max_tokens"];
++        if (!v.is_number_integer() || v.get<int64_t>() < 1 || v.get<int64_t>() > k_txt_gen_max_tokens) {
++            error = "max_tokens is a whole number from 1 to " + std::to_string(k_txt_gen_max_tokens);
++            return false;
++        }
++        request.max_tokens = static_cast<int>(v.get<int64_t>());
++    }
++    if (body.contains("temperature")) {
++        const json& v = body["temperature"];
++        if (!v.is_number() || !std::isfinite(v.get<double>()) || v.get<double>() < 0.0 || v.get<double>() > 2.0) {
++            error = "temperature is a number from 0 to 2";
++            return false;
++        }
++        request.temperature = v.get<float>();
++    }
++    if (body.contains("top_p")) {
++        const json& v = body["top_p"];
++        if (!v.is_number() || !std::isfinite(v.get<double>()) || v.get<double>() <= 0.0 || v.get<double>() > 1.0) {
++            error = "top_p is a number more than 0 and at most 1";
++            return false;
++        }
++        request.top_p = v.get<float>();
++    }
++    if (body.contains("seed") && !body["seed"].is_null()) {
++        if (!body["seed"].is_number_integer()) {
++            error = "seed is a whole number (-1 for a random one)";
++            return false;
++        }
++        request.seed = body["seed"].get<int64_t>();
++    }
++    return true;
++}
++
+ static bool parse_img_gen_request(const json& body,
+                                   ServerRuntime& runtime,
+                                   ImgGenJobRequest& request,
+@@ -851,6 +933,69 @@ void register_sdcpp_api_endpoints(httplib::Server& svr, ServerRuntime& rt) {
+         }
+     });
+ 
++    // PS5SD: text with the loaded model's text encoder, as a job in the queue of
++    // the images: it waits behind a running image, and an image waits behind it.
++    routes.post("/sdcpp/v1/txt_gen", [runtime](const httplib::Request& req, httplib::Response& res) {
++        try {
++            const json body = json::parse(req.body, nullptr, false);
++            if (body.is_discarded()) {
++                send_api_error(res, 400, "invalid_request", "the body is not JSON");
++                return;
++            }
++            TxtGenJobRequest request;
++            std::string error_message;
++            if (!parse_txt_gen_request(body, request, error_message)) {
++                send_api_error(res, 400, "invalid_request", error_message);
++                return;
++            }
++            {
++                std::lock_guard<std::mutex> lock(runtime->models->status_mutex);
++                const json& tg = runtime->models->text_generation;
++                if (!tg.value("available", false)) {
++                    const std::string reason = tg.contains("reason") && tg["reason"].is_string()
++                                                   ? tg["reason"].get<std::string>()
++                                                   : std::string("the loaded model cannot write text");
++                    send_api_error(res, 422, "llm_unavailable", reason);
++                    return;
++                }
++            }
++
++            AsyncJobManager& manager                = *runtime->async_job_manager;
++            std::shared_ptr<AsyncGenerationJob> job = std::make_shared<AsyncGenerationJob>();
++            job->kind                               = AsyncJobKind::TxtGen;
++            job->status                             = AsyncJobStatus::Queued;
++            job->created_at                         = unix_timestamp_now_ms();
++            job->txt_gen                            = std::move(request);
++
++            {
++                std::lock_guard<std::mutex> lock(manager.mutex);
++                purge_expired_jobs(manager);
++                if (count_pending_jobs(manager) >= manager.max_pending_jobs) {
++                    send_api_error(res, 429, "queue_full", "job queue is full");
++                    return;
++                }
++                job->id               = make_async_job_id(manager);
++                manager.jobs[job->id] = job;
++                manager.queue.push_back(job->id);
++            }
++
++            manager.cv.notify_one();
++            sd_events_notify();
++
++            json out;
++            out["id"]       = job->id;
++            out["kind"]     = async_job_kind_name(job->kind);
++            out["status"]   = async_job_status_name(job->status);
++            out["created"]  = job->created_at / 1000;
++            out["poll_url"] = "/sdcpp/v1/jobs/" + job->id;
++
++            res.status = 202;
++            res.set_content(out.dump(), "application/json");
++        } catch (const std::exception& e) {
++            send_exception_error(res, e);
++        }
++    });
++
+     routes.get(R"(/sdcpp/v1/jobs/([A-Za-z0-9_\-]+))", [runtime](const httplib::Request& req, httplib::Response& res) {
+         AsyncJobManager& manager = *runtime->async_job_manager;
+         std::lock_guard<std::mutex> lock(manager.mutex);
+-- 
+2.43.0
+

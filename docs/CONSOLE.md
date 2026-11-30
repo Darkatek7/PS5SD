@@ -1885,3 +1885,64 @@ catalog's entries downloaded 3.13 GB in 65 s, then 2.24 GB in 45 s each.
 - The 1.10.0 release build (eboot.bin `ae3519b8`): after a reload on the Civitai tab with Anima Aesthetic
   loaded, the search ran with base model "Anima" and listed Anima LoRAs (before the fix it listed the LoRAs of
   every base model under the name "Anima"). An image at 1024x1024 in 10 steps took 38 s.
+
+## Text from the text encoder, and Enhance (2026-11-30)
+
+A local build of 1.10.0 with `patches/sdcpp/0092` and `0093` (eboot.bin `7485f864`), the models on the M.2.
+`POST /sdcpp/v1/txt_gen` lets the text encoder of the loaded model write. There is no KV cache: the whole chat
+is computed again for each token, at one input length for the job (the messages plus `max_tokens`, rounded up
+to 64 tokens).
+
+**Speed by input length.** Krea 2 Turbo's Qwen3-VL 4B Q4_K_M:
+
+| Input length | The messages | Written | Time | Tokens a second |
+|---|---|---|---|---|
+| 192 | 113 tokens | 30 (`max_tokens`) | 10.3 s | 2.9 |
+| 256 | 113 | 83 | 25.0 s | 3.3 |
+| 320 | 113 | 89 | 32.9 s | 2.7 |
+| 576 | 146 | 80 | 47.7 s | 1.7 |
+| 1088 | 949 | 59 | 62.9 s | 0.9 |
+| 2048 | 1759 | 54 | 109.4 s | 0.5 |
+
+The time includes loading the encoder's weights, 1.6 to 1.8 s at the start of each text job. Enhance asks for
+at most 140 tokens, so a prompt of a few words stays at 256 and a longer one runs at 320.
+
+**Each model**, with Enhance's instruction as released, four to six prompts each ("a cat on a roof", a street
+market with a sign, a portrait, a German sentence), and images between the text jobs:
+
+| Model | Text encoder | A prompt | An image between, 1024x1024 | Largest free part after the image |
+|---|---|---|---|---|
+| Krea 2 Turbo Q4_K_M | Qwen3-VL 4B Q4_K_M | 73 to 108 tokens in 24 to 38 s | 138 to 144 s (8 steps) | 1.61 GiB after each of 3 |
+| Z-Image Turbo Q4_K | Qwen3 4B 2507 Q4_K_M | 87 to 104 tokens in 26 to 38 s | 50 to 52 s (8 steps) | 3.56 GiB after each of 2 |
+| FLUX.2 Klein 4B (the catalog's preset) | Qwen3 4B 2507 Q4_K_M | 83 to 105 tokens in 25 to 39 s | 24 to 26 s (4 steps) | 3.28 GiB after each of 2 |
+| FLUX.3 Klein Q4_K | Qwen3-VL 4B Q4_K_M | 88 to 105 tokens in 26 to 36 s | 60 s (16 steps) | 4.32 GiB |
+| Z-Image Turbo with Comfy-Org's `qwen_3_4b.safetensors` (8.04 GB, not quantized) | "Qwen3 4B", named from its tensors | 121 tokens in 60 s | not run | |
+
+- Memory: the pool looked the same after every image, with text jobs between them (Krea 2: 1.61 of 11.44 GiB
+  free in the largest part three times, the CPU heap 0.44 GiB with a peak of 0.70). A text job at the largest
+  input, 2048 tokens, ran with Krea 2's weights loaded.
+- The images after text jobs were as before.
+- A cancel stopped the job 2 s later, before the next token. A model switch asked for during a text job waited
+  until it had ended. Messages of 1759 tokens with `max_tokens` 512 failed at once with `invalid_request`.
+- SDXL, FLUX.2 Klein 9B (Qwen3 8B) and MOSS-Image (Qwen3.5 9B): `text_generation.available` is false with the
+  reason, and the route answers `422` `llm_unavailable`.
+- Anima's Qwen3 0.6B Base: this build let it write, and it wrote 20 tokens of one repeated symbol. A Base
+  model answers no chat, so since the release build it counts as not available, like the three above.
+- Comfy-Org's `qwen_3_4b_fp8_mixed.safetensors` (5.63 GB) is told as ComfyUI NVFP4, and a switch to a preset
+  with it is refused, as for every NVFP4 file.
+- The web UI (headless Chrome, the page from the source against the console, Z-Image loaded): Enhance showed
+  "30 of up to 140 tokens" after 9 s and put the answer into the box, with `__lora__` still in front; Undo
+  gave the prompt back. Behind a running image it said "Enhance waits for the job that runs…" and wrote when
+  the image was done. Stop ended a run and left the prompt as it was.
+- The TV says "Ready for prompts" while a text job runs, since the app's hooks do not see it. A text job
+  wrote nothing to the gallery or to `prompts.json`.
+
+**The instruction.** Three wordings were tried, with the same prompts:
+
+| The instruction says | What the models wrote |
+|---|---|
+| "keep text in quotation marks exactly as it is" | 3 of 11 answers ended with the user's own prompt in quotation marks, and some had labels ("Style:", "Composition:") |
+| in every request, that words in quotation marks are writing in the picture | Qwen3 4B invented a sign or a note with writing in all 4 answers to prompts that name none |
+| that sentence only when the prompt has quotation marks, and "add no writing or signs that it does not name" (released) | 21 answers from the four models: none repeated the prompt and none invented writing; "OBST 2 EURO" was there letter for letter in all 4 answers to the prompt that names it |
+
+A German prompt came back in English. Not tested: a Qwen3-VL text encoder that is not a GGUF.

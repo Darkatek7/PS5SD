@@ -375,14 +375,15 @@
     var pick = null, i, j;
     for (i = 0; i < list.length; i++) {
       j = list[i];
-      if (j && j.id !== st.job && !st.gone[j.id] && !pick) pick = j;
+      // a text job (txt_gen, since 1.11.0) makes no image: whoever asked for it reads it, nobody follows it
+      if (j && j.kind !== 'txt_gen' && j.id !== st.job && !st.gone[j.id] && !pick) pick = j;
     }
     if (!st.busy && pick) follow(pick.id, { t0: new Date().getTime(), seed: null, prompt: pick.prompt, repeat: pick.repeat });
     var waiting = 0, running = null;
     for (i = 0; i < list.length; i++) {
       j = list[i];
-      if (j && j.id !== st.job && j.status === 'queued') waiting++;
-      if (j && j.status === 'generating') running = j;
+      if (j && j.id !== st.job && j.id !== enh.job && j.status === 'queued') waiting++;
+      if (j && j.status === 'generating' && j.kind !== 'txt_gen') running = j;
     }
     st.waiting = waiting;
     st.runningId = running ? running.id : '';

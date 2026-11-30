@@ -257,6 +257,20 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   same answer for the web UI's LoRA list before the run.
   `patches/sdcpp/0091` adds `sd_server_jobs_pending()`: the async jobs that are queued or generating, counted
   under the job manager's lock. A move of the models starts only when there are none.
+  `patches/sdcpp/0092` adds `sd_llm_generate()` and `sd_llm_generate_supported()` (`src/llm_generate.cpp`):
+  text from the text encoder of the loaded model, when that is a Qwen3 or Qwen3-VL whose output head is tied
+  to its token embedding. The logits of one position are its hidden state times the embedding
+  (`LLMRunner::compute_logits`); every step's input has one length, so every step runs in one compute
+  buffer; there is no KV cache yet. `patches/sdcpp/0093` adds `POST /sdcpp/v1/txt_gen`, a job of the kind
+  `txt_gen` in the queue of the images, and `text_generation` in the capabilities (a Base model, which answers
+  no chat, counts as not available). A text job is not an `ActivityJob`, so the app's hooks and the dashboard
+  do not see it: the TV says "Ready for prompts" while one runs. `ps5/app/tests/test_llm_text.cpp` tests
+  the parts that need no model.
+  The web UI's **Enhance** (`js/09i-enhance.js`) sends the prompt with an instruction (`ENH_SYSTEM`, and
+  `ENH_QUOTED` when the prompt has quotation marks; `docs/CONSOLE.md` has what other wordings did), follows the
+  job by its id and puts the answer into the prompt box. The page's queue (`takeJobs`, the event stream) skips a job of
+  the kind `txt_gen`, so no page takes a text job for an image. `scripts/webui-dev.py --mock-generate` fakes
+  the route and the capability.
   `prompt_books.hpp` keeps the prompt collections (`/data/PS5SD/promptbooks.json`) and `prompt_expand.hpp` expands
   `{a|b}`, `__name__` and `__lora__` for `POST /ps5sd/v1/app/prompts/expand`; the page does the same in
   `js/09f-wildcards.js`. Both are tested in `ps5/app/tests/`.

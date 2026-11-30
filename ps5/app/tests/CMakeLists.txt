@@ -127,6 +127,14 @@ if(EXISTS "${SD_DIR}/examples/server/api_error.cpp")
     add_test(NAME api_error COMMAND test_api_error)
 endif()
 
+# sd.cpp's text generation without a model (patches/sdcpp/0092), when SD_DIR is patched.
+if(EXISTS "${SD_DIR}/src/llm_generate.h")
+    add_executable(test_llm_text test_llm_text.cpp)
+    target_include_directories(test_llm_text PRIVATE "${SD_DIR}/src")
+    target_link_libraries(test_llm_text PRIVATE stable-diffusion)
+    add_test(NAME llm_text COMMAND test_llm_text)
+endif()
+
 # The gallery's archive, streamed as a ZIP (patches/sdcpp/0086), when SD_DIR is patched.
 if(EXISTS "${SD_DIR}/examples/server/zip_stream.cpp")
     find_package(Threads REQUIRED)

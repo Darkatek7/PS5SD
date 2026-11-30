@@ -57,6 +57,9 @@ entries) in memory with the app's rules: names of 1 to 40 letters, digits, - and
 it was posted and gives one PNG of the requested size (a colour from the prompt: red, green or blue when the prompt
 says so, else from its hash), so a run, a queue and an edit can be tried with --read-only. GET /sdcpp/v1/capabilities answers img_gen with repeat, so the page sends jobs (not
 the A1111 route). GET /__mock/requests lists the bodies it got (images cut to their length), DELETE /__mock/requests empties the list.
+It also answers POST /sdcpp/v1/txt_gen (the web UI's Enhance): a text job that writes 8 tokens a second. Words in the
+prompt pick the case: [wait] (queued for 4 s), [slow] (400 tokens), [cut] (ends at the token limit), [messy] (a think
+block, "Prompt:" and quotation marks around the answer), [same] (the prompt comes back), [fail].
 
 --mock-standby starts like a fresh install: no model is loaded, the library answers
 "standby": true, and every route outside /ps5sd/ answers 503 as sd-server --standby does,
@@ -1507,6 +1510,84 @@ class MockGenerate:
         d = hashlib.md5(p.encode()).digest()
         return (d[0], d[1], d[2])
 
+    # A text job (POST /sdcpp/v1/txt_gen, the web UI's Enhance) writes 8 tokens a second and ends as the server's
+    # job does. Words in the last user message pick the case: [wait] is queued for 4 s first, [slow] writes
+    # 400 tokens, [cut] ends at the token limit in the middle of a sentence, [messy] answers with a think block,
+    # a "Prompt:" and quotation marks, [same] gives the message back, [fail] fails.
+    TXT_RATE = 8.0
+
+    def txt_gen(self, body):
+        try:
+            j = json.loads(body or b"{}")
+        except ValueError:
+            j = None
+        msgs = j.get("messages") if isinstance(j, dict) else None
+        users = [m.get("content") for m in msgs or [] if isinstance(m, dict) and m.get("role") == "user"]
+        if not users or not all(isinstance(u, str) for u in users):
+            return 400, {"error": {"code": "invalid_request", "message": "messages needs a user message"}}
+        if sum(len(str(m.get("content", ""))) for m in msgs) > 8000:
+            return 400, {"error": {"code": "invalid_request",
+                                   "message": "the messages are too long: at most 8000 characters"}}
+        user = users[-1]
+        plain = re.sub(r"\s*\[(wait|slow|cut|messy|same|fail)\]", "", user).strip()
+        text = (plain.rstrip(".") + ", seen from a low angle in warm evening light, with soft shadows and a "
+                "shallow depth of field. The colours are muted, the style is a detailed film photograph.")
+        if "[messy]" in user:
+            text = "<think>\nThe user wants a prompt.\n</think>\n\n**Prompt:** \"" + text + "\""
+        if "[same]" in user:
+            text = plain
+        tokens = max(1, len(text) // 4)
+        if "[slow]" in user:
+            tokens = 400
+        limit = int(j.get("max_tokens") or 200)
+        reason = "stop"
+        if "[cut]" in user or tokens > limit:
+            tokens, reason = min(tokens, limit), "length"
+            text = text[:text.rfind(",")] + " and the"
+        with self.lock:
+            self.requests.append({"route": "/sdcpp/v1/txt_gen", "body": j})
+            jid = "mock-%d" % self.next_id
+            self.next_id += 1
+            self.jobs[jid] = {"t": time.time() + (4 if "[wait]" in user else 0), "text": text, "tokens": tokens,
+                              "limit": limit, "reason": reason, "fail": "[fail]" in user}
+        return 202, {"id": jid, "kind": "txt_gen", "status": "queued", "poll_url": "/sdcpp/v1/jobs/" + jid}
+
+    def txt_job(self, jid, job):
+        """The job as make_async_job_json gives it (patches/sdcpp/0093)."""
+        now = time.time()
+        with self.lock:
+            if job.get("cancelled") and "ended" not in job:
+                job["ended"] = "cancelled"
+            done = max(0, min(job["tokens"], int((now - job["t"]) * self.TXT_RATE)))
+            if "ended" not in job and now >= job["t"]:
+                if job["fail"] and done >= 4:
+                    job["ended"] = "failed"
+                elif done >= job["tokens"]:
+                    job["ended"] = "completed"
+            ended = job.get("ended")
+        out = {"id": jid, "kind": "txt_gen", "cancel_requested": bool(job.get("cancelled")), "queue_position": 0,
+               "result": None, "error": None, "created": int(job["t"]), "started": None, "completed": None,
+               "progress": {"stage": "queued", "detail": "", "completed": None, "total": None, "unit": None}}
+        if now < job["t"] and not ended:
+            out.update(status="queued", queue_position=1)
+            return out
+        out["started"] = int(job["t"])
+        out["progress"] = {"stage": "writing", "detail": "text", "completed": done, "total": job["limit"],
+                           "unit": "tokens"}
+        if not ended:
+            out["status"] = "generating"
+        elif ended == "completed":
+            out.update(status="completed", completed=int(now),
+                       result={"text": job["text"], "tokens": job["tokens"], "prompt_tokens": 90,
+                               "ms": int(job["tokens"] / self.TXT_RATE * 1000), "finish_reason": job["reason"]})
+        elif ended == "failed":
+            out.update(status="failed", completed=int(now),
+                       error={"code": "generation_failed", "message": "text generation failed (mock)"})
+        else:
+            out.update(status="cancelled", completed=int(now),
+                       error={"code": "cancelled", "message": "job cancelled by client"})
+        return out
+
     def handle(self, method, path, body):
         """Returns (status, object) or None."""
         route = urllib.parse.urlparse(path).path
@@ -1518,7 +1599,14 @@ class MockGenerate:
                 return 200, {"requests": list(self.requests)}
         if method == "GET" and route == "/sdcpp/v1/capabilities":
             return 200, {"supported_modes": ["img_gen"], "features": {"cancel_generating": True},
-                         "limits": {"max_repeat": 16}, "upscalers": []}
+                         "limits": {"max_repeat": 16}, "upscalers": [],
+                         "text_generation": {"available": True, "reason": None,
+                                             "llm": {"arch": "qwen3", "name": "Qwen3-4B-Instruct-2507", "size": "4B",
+                                                     "instruct": True},
+                                             "limits": {"max_characters": 8000, "min_tokens": 1, "max_tokens": 512},
+                                             "defaults": {"max_tokens": 200, "temperature": 0.7, "top_p": 0.8}}}
+        if method == "POST" and route == "/sdcpp/v1/txt_gen":
+            return self.txt_gen(body)
         if method == "POST" and route in ("/sdcpp/v1/img_gen", "/sdapi/v1/txt2img"):
             try:
                 j = json.loads(body or b"{}")
@@ -1550,8 +1638,12 @@ class MockGenerate:
         if m:
             with self.lock:
                 job = self.jobs.get(m.group(1))
+                if job and m.group(2):
+                    job["cancelled"] = True
             if not job:
                 return 404, {"error": "no such job"}
+            if "text" in job:
+                return 200, self.txt_job(m.group(1), job)
             if m.group(2):
                 return 200, {"id": m.group(1), "status": "cancelled"}
             if time.time() - job["t"] < 0.5:
