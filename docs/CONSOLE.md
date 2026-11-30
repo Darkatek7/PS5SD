@@ -1736,7 +1736,8 @@ than 4 GiB of the pool, about the middle of the two (`lora_refusal` in `ps5/app/
 are the diffusion model's file (scaled for a checkpoint loaded with `--type`), the LoRAs their files. The job
 fails with the code `out_of_memory` and says which LoRA size fits; the hint under Generate says it before the
 run. With Krea 2 Q4_K_M, LoRAs of up to 0.7 GB fit together; FLUX.2 Klein 9B Q4_0 (5.62 GB) leaves room for
-2.3 GB. Krea 2 with 0.70 GB of LoRAs ran on 2026-11-28 (below). Where between 3.26 and 4.72 GiB the limit
+2.3 GB. Krea 2 with 0.70 GB of LoRAs ran on 2026-11-28 (below), and failed right after a start on 2026-11-30
+("Krea 2 with two LoRAs right after a start"). Where between 3.26 and 4.72 GiB the limit
 lies is not measured.
 
 ## The LoRA check and model info (2026-11-28)
@@ -1946,3 +1947,38 @@ market with a sign, a portrait, a German sentence), and images between the text 
 | that sentence only when the prompt has quotation marks, and "add no writing or signs that it does not name" (released) | 21 answers from the four models: none repeated the prompt and none invented writing; "OBST 2 EURO" was there letter for letter in all 4 answers to the prompt that names it |
 
 A German prompt came back in English. Not tested: a Qwen3-VL text encoder that is not a GGUF.
+
+**The release build** (1.11.0, eboot `73679751`), Krea 2 Turbo Q4_K_M, after a fresh start: Enhance's
+instruction with "a cat on a roof" gave 98 tokens in 31.3 s, an image at 1024x1024 in 8 steps took 144 s, and a
+prompt with a sign that says "BROT" came back with the word in it, 87 tokens in 34.0 s.
+`text_generation.llm.name` is "Qwen3Vl 4b Instruct". The other models were measured with the test build
+above; the release build differs from it in Enhance's instruction and in the Base model's answer.
+
+**The pool after an image depends on what ran before.** Krea 2, 1024x1024, 8 steps, no LoRA:
+
+| What ran before the image | Pool free after it | The largest free part |
+|---|---|---|
+| several text jobs (the test build) | not noted | 1.61 GiB, three times |
+| one text job, right after a start | 3.71 GiB, twice | 1.00 GiB |
+| nothing, right after a start | 3.71 GiB | 1.47 GiB |
+| that image, a text job and a second image | 4.64 GiB | not noted |
+
+### Krea 2 with two LoRAs right after a start
+
+Krea 2 Turbo Q4_K_M at 1024x1024 in 8 steps with krea2-bloomgirls-realism (469 MB) and
+phone_photography_2025_krea2 (229 MB), 0.70 GB together, the run of 2026-11-28 that took 166 s there as the
+fourth request of a session:
+
+| Build | What ran before | The run |
+|---|---|---|
+| 1.11.0 | nothing, right after a start | `out_of_memory`, 3 of 3 |
+| 1.11.0 | one text job | 158 s, then `out_of_memory` for the same request again |
+| 1.10.0 (the release) | nothing, right after a start | `out_of_memory`, 2 of 2 |
+| 1.10.0 | | one LoRA (229 MB): 144 s, twice. No LoRA: 140 s. Both LoRAs at 512x512 in 4 steps: 22 s |
+
+- The log: "ggml_aligned_malloc: insufficient memory (attempted to allocate 139.30 MB)" and "krea2 graph
+  allocation failed". The job fails with `out_of_memory`, and the title goes on.
+- 1.10.0 fails the same way, so the text engine of 1.11.0 is not the cause.
+- The LoRA check lets this run through ("LoRAs of up to 0.7 GB together fit"), and it then fails after the
+  model has loaded. Whether it runs depends on how the pool is cut up, so the limit of 0.7 GB is too high for a
+  fresh start at 1024x1024. Not fixed in 1.11.0.

@@ -10,6 +10,9 @@ can rely on.
 
 ## Done
 
+- **1.11.0**: Enhance ([issue 27](https://github.com/Darkatek7/PS5SD/issues/27)): the text encoder of the loaded
+  model writes a full prompt from a few words in about half a minute (Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein,
+  Krea 2), and `POST /sdcpp/v1/txt_gen` gives the same engine to API clients.
 - **1.10.0**: Anima in the catalog as Turbo, Aesthetic and Base ([issue 28](https://github.com/Darkatek7/PS5SD/issues/28)):
   Turbo draws 1024x1024 in about 36 s; Anima models and LoRAs are told by their tensors.
 - **1.9.0**: the models and LoRAs on the M.2 SSD or a USB drive, and a move between drives with one button
@@ -828,14 +831,32 @@ text encoder. stable-diffusion.cpp ran it already; the title had no entry for it
   one first, and a reload on the Civitai tab searches with the loaded model's base model (it searched with
   "Any" and showed the base model's name).
 
+## 1.11.0: Enhance ([issue 27](https://github.com/Darkatek7/PS5SD/issues/27)), done
+
+A text model on the console, without a model of its own: the text encoders of Z-Image, FLUX.2 Klein 4B,
+FLUX.3 Klein and Krea 2 are whole language models (Qwen3 4B, Qwen3-VL 4B), and stable-diffusion.cpp has them
+loaded already.
+
+- [x] **The engine**: `sd_llm_generate()` lets the loaded text encoder write, token by token; its output
+  head is the token embedding, which the encoder's file has. It needs no more memory for weights.
+- [x] **The route**: `POST /sdcpp/v1/txt_gen`, a job in the queue of the images, with a cancel and the
+  tokens as its progress; `text_generation` in the capabilities says whether the loaded model can write.
+- [x] **Enhance** under the prompt: the answer goes into the prompt box, with Stop, Undo and "once more";
+  words in quotation marks and `__lora__` stay as typed.
+- [x] **On the console**: a prompt takes 24 to 39 s with each of the four models (about 3 tokens a second),
+  images between text jobs are as before, and the pool looks the same after them
+  ([CONSOLE.md](docs/CONSOLE.md), 2026-11-30).
+
 ## 1.x, no version yet
 
-- [ ] **A text model on the console**: one engine that writes text, for two things. **Enhance**
-  ([issue 27](https://github.com/Darkatek7/PS5SD/issues/27)) rewrites a short prompt into a full one, and
-  **image to text** ([issue 14](https://github.com/Darkatek7/PS5SD/issues/14)) describes a picture. Enhance comes
-  first (text only), then the picture. The engine is being chosen: stable-diffusion.cpp's own Qwen3 code with a
-  loop that picks the next token, so that the text encoder a model has loaded already can write, or llama.cpp
-  next to it.
+- [ ] **Enhance, the rest**: the TV says "Ready for prompts" while a text job runs; it should say that a
+  prompt is being written. A KV cache, so that a long chat is not computed again for each token (0.5 tokens
+  a second at 2048 tokens now). Qwen3 8B's own output head, for FLUX.2 Klein 9B. A small helper model for the
+  models without a chat encoder (SDXL, Anima), if people ask for it.
+- [ ] **Krea 2 with two LoRAs**: 0.70 GB of LoRAs at 1024x1024 fail with `out_of_memory` right after a start,
+  in 1.10.0 and 1.11.0, although the LoRA check says they fit (CONSOLE.md, 2026-11-30). The run of 2026-11-28
+  went through later in a session. Measure where the limit lies after a fresh start and lower the check's, or
+  find the 139 MB that do not fit.
 - [ ] **A text encoder on another machine** ([issue 29](https://github.com/Darkatek7/PS5SD/issues/29)): a PC
   on the network encodes the prompt, and the console only draws. First measure what it saves: the title already
   moves the text encoder's weights out of the pool before it draws, so it may save load time and not memory.
@@ -847,9 +868,10 @@ text encoder. stable-diffusion.cpp ran it already; the title had no entry for it
   inpainting) before a face detector goes into the catalog.
 - [ ] **Image to text** ([issue 14](https://github.com/Darkatek7/PS5SD/issues/14)): a description or a prompt
   from a picture, with a button that writes it into the image's metadata and one that copies it. It is the
-  second part of "A text model on the console" above. Qwen3-VL 4B, which FLUX.3 Klein and Krea 2 already load
-  as their text encoder, could be that model. First measure on the console whether it fits next to an image
-  model, or only when none is loaded, and how long a caption takes.
+  second use of the text engine of 1.11.0. Qwen3-VL 4B, which FLUX.3 Klein and Krea 2 already load as their
+  text encoder, writes text since then; for a picture it also needs its vision part (a second file) and most
+  likely the KV cache, since a picture adds many tokens to the chat. First measure on the console how long a
+  caption takes.
 - [ ] **React, TypeScript and Tailwind** (as in [issue 7](https://github.com/Darkatek7/PS5SD/issues/7)'s
   fork): only built down to ES5 in one page, so the PS5's browser keeps working, and with every feature of
   the current page. Not started; first a word with the people who would work on it.
