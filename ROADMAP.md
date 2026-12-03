@@ -861,6 +861,10 @@ loaded already.
   mock; the run on the console is open (a LoRAs-only move to a USB drive and back, a start with that drive
   unplugged, a FAT32 stick, an update from 1.11.0). Presets stay on the console; a copy of them to a USB drive, as the
   gallery has one, is not built.
+- [ ] **Presets on a USB drive** (from [issue 30](https://github.com/Darkatek7/PS5SD/issues/30)): a copy of the
+  presets to a USB drive and back, as the gallery has **Copy the gallery here**, since presets do not move
+  with the models. And the link a model came from in its preset, so a model that was deleted can be fetched
+  again; today only the info file next to the model has it.
 - [ ] **Krea 2 with two LoRAs**: 0.70 GB of LoRAs at 1024x1024 fail with `out_of_memory` right after a start,
   in 1.10.0 and 1.11.0, although the LoRA check says they fit (CONSOLE.md, 2026-11-30). The run of 2026-11-28
   went through later in a session. Measure where the limit lies after a fresh start and lower the check's, or
