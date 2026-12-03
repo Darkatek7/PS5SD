@@ -1,5 +1,6 @@
 // Moves the models and the LoRAs to another drive: the extended storage
-// (/mnt/ext0, /mnt/ext1, the M.2 slot) or a USB drive, and back.
+// (/mnt/ext0, /mnt/ext1, the M.2 slot) or a USB drive, and back. Both, or only
+// one of the two (plan_move): each has its own drive (storage.hpp).
 //
 // The files are copied first, each one through <name>.part and a rename, and
 // checked by their size. Only when all of them are there does the move commit
@@ -322,7 +323,8 @@ class FtpMoveSink : public MoveSink {
 
 struct MoveState {
     std::string state = "idle";  // idle, preparing, copying, deleting, done, failed, cancelled
-    std::string from, to;        // drive ids
+    std::string from, to;        // drive ids; from is where the first kind of what was
+    std::vector<std::string> what;  // the kinds that move: "models", "loras"
     std::string file;            // the one being copied, from its root: "models/diffusion_models/x.gguf"
     std::string error, warning;
     uint64_t    files_total = 0, files_done = 0, skipped = 0;
@@ -335,6 +337,7 @@ inline std::string move_state_json(const MoveState & s) {
     const nlohmann::json j = { { "state", s.state },
                                { "from", s.from },
                                { "to", s.to },
+                               { "what", s.what },
                                { "file", s.file },
                                { "error", s.error },
                                { "warning", s.warning },
@@ -352,8 +355,9 @@ struct MoveHooks {
     std::function<bool(std::string & error)> enter_standby;
     // Loads the active model again. Called once on every path once enter_standby was called.
     std::function<void()> leave_standby;
-    // All files are on the destination: write storage.txt and switch the app's folders.
-    std::function<bool(const std::string & to, std::string & error)> commit;
+    // All files are on the destination: write storage.txt and switch the app's folders,
+    // for the kinds that moved (what: "models", "loras").
+    std::function<bool(const std::string & to, const std::vector<std::string> & what, std::string & error)> commit;
     // The bytes free on the drive that holds path (AVBL). False: not known.
     std::function<bool(const std::string & path, uint64_t & free_bytes, std::string & error)> free_space;
     std::function<std::unique_ptr<MoveSink>(std::string & error)> make_sink;
@@ -361,12 +365,76 @@ struct MoveHooks {
     std::function<void(const MoveState &)> on_state;
 };
 
-// from[i] moves to to[i]: {models, loras}. to_drive_path is what free_space is
-// asked about ("/data", "/mnt/ext1").
+// from[i] moves to to[i], and what[i] names its kind ("models", "loras").
+// to_drive_path is what free_space is asked about ("/data", "/mnt/ext1").
 struct MoveRoots {
-    std::vector<std::string> from, to;
+    std::vector<std::string> from, to, what;
     std::string              to_drive_path;
 };
+
+// What a request for a move comes to.
+struct MovePlan {
+    std::vector<std::string> what;  // the kinds that move, models first
+    std::string              from;  // the drive of the first of them
+    StorageDrives            after; // where both kinds are once it is committed
+    MoveRoots                roots;
+};
+
+// "the models", "the LoRAs" or "the models and LoRAs" (an empty list: both).
+inline std::string move_what_text(const std::vector<std::string> & what) {
+    const bool models = what.empty() || std::find(what.begin(), what.end(), "models") != what.end();
+    const bool loras  = what.empty() || std::find(what.begin(), what.end(), "loras") != what.end();
+    return models && loras ? "the models and LoRAs" : loras ? "the LoRAs" : "the models";
+}
+
+// The move of the kinds in asked (empty: both) from where they are (now) to
+// the drive to. A kind that is on to already is left out. False with error
+// for a kind that is none, a drive that is none, and when nothing is left to
+// move. mnt and console are where the drives are (the tests pass their own).
+inline bool plan_move(const std::string & to, const std::vector<std::string> & asked, const StorageDrives & now,
+                      MovePlan & plan, std::string & error, const std::string & mnt = "/mnt",
+                      const std::string & console = "/data") {
+    plan = MovePlan{};
+    if (!storage_drive_ok(to)) {
+        error = "no such drive: " + to + "; it is console, ext0, ext1 or usb0 to usb7";
+        return false;
+    }
+    bool models = asked.empty(), loras = asked.empty();
+    for (const std::string & kind : asked) {
+        if (kind == "models") {
+            models = true;
+        } else if (kind == "loras") {
+            loras = true;
+        } else {
+            error = "what names \"" + kind + "\"; it is a list of \"models\" and \"loras\"";
+            return false;
+        }
+    }
+    const std::vector<std::string> wanted = models && loras ? std::vector<std::string>{ "models", "loras" }
+                                            : models        ? std::vector<std::string>{ "models" }
+                                                            : std::vector<std::string>{ "loras" };
+    plan.after = now;
+    for (const std::string & kind : wanted) {
+        const std::string & from = kind == "models" ? now.models : now.loras;
+        if (from == to) {
+            continue;
+        }
+        if (plan.what.empty()) {
+            plan.from = from;
+        }
+        plan.what.push_back(kind);
+        plan.roots.what.push_back(kind);
+        plan.roots.from.push_back(drive_root(from, mnt, console) + "/" + kind);
+        plan.roots.to.push_back(drive_root(to, mnt, console) + "/" + kind);
+        (kind == "models" ? plan.after.models : plan.after.loras) = to;
+    }
+    if (plan.what.empty()) {
+        error = move_what_text(wanted) + " are on " + to + " already";
+        return false;
+    }
+    plan.roots.to_drive_path = to == "console" ? console : mnt + "/" + to;
+    return true;
+}
 
 // The folder without its trailing slashes ("/" stays).
 inline std::string mm_trim_slash(std::string path) {
@@ -398,9 +466,10 @@ class ModelMover {
     ModelMover(const ModelMover &)             = delete;
     ModelMover & operator=(const ModelMover &) = delete;
 
-    // Starts the move of from_id's folders to to_id's. False with error when
-    // one runs, when an id is not a drive or the two are the same, or when the
-    // folders are not apart (a move onto itself would delete the only copy).
+    // Starts the move of roots.from to roots.to, which is on the drive to_id;
+    // from_id is the drive of the first folder (plan_move). False with error
+    // when one runs, when an id is not a drive or the two are the same, or when
+    // the folders are not apart (a move onto itself would delete the only copy).
     bool start(const std::string & from_id, const std::string & to_id, const MoveRoots & roots, std::string & error) {
         if (!storage_drive_ok(from_id) || !storage_drive_ok(to_id)) {
             error = "That is not a drive.";
@@ -410,7 +479,8 @@ class ModelMover {
             error = "The models are on that drive already.";
             return false;
         }
-        if (roots.from.empty() || roots.from.size() != roots.to.size()) {
+        if (roots.from.empty() || roots.from.size() != roots.to.size() ||
+            (!roots.what.empty() && roots.what.size() != roots.from.size())) {
             error = "The move needs the same number of folders on both sides.";
             return false;
         }
@@ -442,6 +512,7 @@ class ModelMover {
             state_.state = "preparing";
             state_.from  = from_id;
             state_.to    = to_id;
+            state_.what  = roots.what;
             started_     = std::chrono::steady_clock::now();
             last_emit_   = started_;
         }
@@ -684,7 +755,7 @@ class ModelMover {
         }
         if (hooks_.commit) {
             std::string ce;
-            if (!hooks_.commit(to_id, ce)) {
+            if (!hooks_.commit(to_id, roots.what, ce)) {
                 error = ce.empty() ? "The new place could not be saved." : ce;
                 return Result::Failed;
             }

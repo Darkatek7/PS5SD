@@ -852,26 +852,30 @@ live on the PS5's extended storage (the M.2 SSD, `/mnt/ext1` or `/mnt/ext0`) or 
 (`/mnt/usb0` to `usb7`, exFAT) instead.
 
 1. In Settings, under **Storage**, **Models and LoRAs** says where they are.
-2. Each other drive has **Move models and LoRAs here**. It says how much moves, how much is free there and
-   about how long it takes, and asks first.
+2. Each other drive has the boxes **Models** and **LoRAs**, each with its size, and **Move here**. Both are
+   ticked at first. The page says how much moves, how much is free there and about how long it takes, and
+   asks first.
 3. The model is unloaded, and no images can be made while they move. The page shows the progress and has
    **Cancel**.
 4. Each file is copied and checked. Only then does the app use the new folders and delete the old copies.
    The model then loads again.
 
-- Both folders move together: `models` (with its subfolders, presets' files, info and pictures) and
-  `loras`. Presets, upscalers, embeddings and the gallery stay on the console.
+- Two folders move: `models` (with its subfolders, presets' files, info and pictures) and `loras` (with
+  each LoRA's info and trigger words). Presets, upscalers, embeddings and the gallery stay on the console.
+- Untick **Models** to move only the LoRAs, for example to a USB stick that is too small for the models.
+  The page then names both places, and each drive offers what is not on it yet.
 - A failure or **Cancel** leaves everything where it was. The files copied so far stay on the drive, and
   the next move skips them.
-- Moving back works the same way: **Move models and LoRAs here** on the console.
+- Moving back works the same way: **Move here** on the console.
 - The folders on the drive are `PS5SD/models` and `PS5SD/loras`. Files you put there yourself (over FTP, or
   from a PC) are in the library like the others.
-- Downloads and uploads go to the drive the models are on, and **Free on ...** in **Get more** is that
-  drive's room.
-- If the drive is not there when the title starts (a USB drive unplugged), the model list is empty and
-  downloads wait. Plug it in and press **Refresh** under Storage. To give up a drive that is gone, move to
-  another one: nothing is copied then, and the app uses that drive's folders.
-- A USB drive must be exFAT. FAT32 holds no file of 4 GB or more, and the move stops with that message.
+- A model's download or upload goes to the drive the models are on, a LoRA's to the drive the LoRAs are on.
+  **Free on ...** in **Get more** is the room on the models' drive.
+- If a drive is not there when the title starts (a USB drive unplugged), the list of what is on it is empty
+  and downloads wait. Plug it in and press **Refresh** under Storage. To give up a drive that is gone, move
+  to another one: nothing is copied then, and the app uses that drive's folders.
+- A USB drive must be exFAT for models. FAT32 holds no file of 4 GB or more, and the move stops with that
+  message. LoRAs are smaller, so they fit on a FAT32 stick.
 
 Measured on the console: the title reads models from the M.2 as fast as from its own storage (about
 1.7 GB/s; SD-Turbo loaded in 1.1 s). The copy goes through ftpsrv: 152.7 GB of models and LoRAs moved to

@@ -567,9 +567,9 @@ says so, for example "Not enough space on the console: it needs 7.3 GB, 5.1 GB a
 
 | Route | |
 |---|---|
-| `GET /ps5sd/v1/app/storage` | `{"console": {"path": "/data", "free": 88116887552}, "used": {"models": ..., "loras": ..., "gallery": ..., "upscalers": ...}, "usb": [{"id": "usb0", "path": "/mnt/usb0", "free": 15370747904}], "models_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "drives": [{"id": "console", "kind": "console", "path": "/data", "free": ...}, {"id": "ext1", "kind": "extended", "path": "/mnt/ext1", "free": ...}]}`, in bytes |
-| `POST /ps5sd/v1/app/storage/move` | `{"to": "ext1"}`: moves the models and the LoRAs to that drive (below). `202` with the state as `GET` gives it |
-| `GET /ps5sd/v1/app/storage/move` | the last move: `{"state": "idle", "from": "", "to": "", "file": "", "error": "", "warning": "", "files_total": 0, "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}` |
+| `GET /ps5sd/v1/app/storage` | `{"console": {"path": "/data", "free": 88116887552}, "used": {"models": ..., "loras": ..., "gallery": ..., "upscalers": ...}, "usb": [{"id": "usb0", "path": "/mnt/usb0", "free": 15370747904}], "models_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "loras_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "drives": [{"id": "console", "kind": "console", "path": "/data", "free": ...}, {"id": "ext1", "kind": "extended", "path": "/mnt/ext1", "free": ...}]}`, in bytes |
+| `POST /ps5sd/v1/app/storage/move` | `{"to": "ext1"}`: moves the models and the LoRAs to that drive (below). `"what": ["loras"]` moves only the LoRAs, `["models"]` only the models. `202` with the state as `GET` gives it |
+| `GET /ps5sd/v1/app/storage/move` | the last move: `{"state": "idle", "from": "", "to": "", "what": [], "file": "", "error": "", "warning": "", "files_total": 0, "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}` |
 | `DELETE /ps5sd/v1/app/storage/move` | stops a move while it copies; `200` with the state |
 
 - `free` comes from ftpsrv (its `AVBL`): the title cannot read it itself. It is `null` when no FTP server
@@ -580,19 +580,23 @@ says so, for example "Not enough space on the console: it needs 7.3 GB, 5.1 GB a
 - `drives` lists every place the models and LoRAs can be: the console (`/data`), extended storage that is
   mounted (`/mnt/ext0`, `/mnt/ext1`: the M.2 SSD, or a USB drive the PS5 formatted as extended storage) and
   the USB drives. `kind` is `console`, `extended` or `usb`.
-- `models_on` says where they are: `<path>/models` and `<path>/loras`. `there` is `false` when that drive is
-  not mounted. The model list is empty then, and downloads, uploads and changes to models and LoRAs answer
-  409 until the drive is back or they are moved to another drive.
+- `models_on` says where the models are (`<path>/models`), and `loras_on` where the LoRAs are
+  (`<path>/loras`). The two can be on different drives. `there` is `false` when that drive is not mounted.
+  Its list is empty then, and uploads and changes to what is on it answer 409 until the drive is back or
+  the files are moved to another drive. Downloads wait while either drive is gone.
 
 #### Moving the models and LoRAs
 
 `POST storage/move` moves both folders, with every file in them (presets, upscalers, embeddings and the
-gallery stay on the console). It:
+gallery stay on the console). With `what` it moves one of them: `["loras"]` for the LoRAs, `["models"]` for
+the models, so the LoRAs can be on a USB drive while the models stay where they are. A folder that is on
+`to` already is left out. It:
 
 1. unloads the model (`state` `preparing`; no images can be made until the move is over),
 2. checks the space: the files to copy plus 1 GiB must be free on the drive,
 3. copies each file through ftpsrv as `<name>.part`, renames it and checks its size (`copying`),
-4. switches to the new folders and writes `/data/PS5SD/storage.txt` (the drive's id),
+4. switches to the new folders and writes `/data/PS5SD/storage.txt` (the models' drive, and on a second
+   line the LoRAs' drive when it is another one),
 5. deletes the old copies (`deleting`), and empty folders,
 6. loads the model again, from its new place (`done`).
 
@@ -603,10 +607,13 @@ gallery stay on the console). It:
 - Old copies that could not be deleted are named in `warning`.
 - `to` is `console`, `ext0`, `ext1` or `usb0` to `usb7`. A USB drive must be exFAT: FAT32 holds no file of
   4 GB or more, and the error says so.
-- With the drive that holds them gone (`there` `false`), a move copies nothing and only switches to the
-  folders on `to`.
-- Answers: `400` `invalid_request` for a drive that is not one of these, has nothing mounted, or holds them
-  already; `409` `conflict` while a move runs, an image job is queued or running, or a download is queued
+- With the drive that holds a folder gone (`there` `false`), a move copies nothing of it and only switches
+  to the folder on `to`.
+- In the state, `what` lists what the move moves (`models`, `loras`), and `from` is the drive of the first
+  of them.
+- Answers: `400` `invalid_request` for a drive that is not one of these, has nothing mounted, or holds
+  everything that was asked for already, and for a `what` that is empty or names something else; `409`
+  `conflict` while a move runs, an image job is queued or running, or a download is queued
   or running; `409` `switching` during a model switch.
 - During a move, model switches, downloads, uploads to `models` and `loras`, and changes to models and
   LoRAs (delete, info, preview, lookup) answer `409` `conflict`.

@@ -347,11 +347,14 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   fails it at once when its size plus 1 GiB is not free (`space_shortfall`).
 - Models and LoRAs on another drive (`model_move.hpp`, `storage.hpp`, `POST`, `GET` and `DELETE
   /ps5sd/v1/app/storage/move`): `/data/PS5SD/storage.txt` names the drive (`console`, `ext0`, `ext1`, `usb0`
-  to `usb7`; none: the console), and `main.cpp` keeps the folders as run-time values (`models_dir()`,
+  to `usb7`; none: the console). Its first line is the models' drive and its second the LoRAs'; one line
+  means both, which is what 1.9.0 to 1.11.0 wrote, and those read only the first line
+  (`read_storage_drives`). `plan_move` turns a request (`to`, `what`) into the folders to move and the drives
+  afterwards, and `main.cpp` keeps the folders as run-time values (`models_dir()`,
   `loras_dir()`, `library()`), which the downloader gets too (`downloader_set_roots`). `--lora-model-dir` is
   passed with each load, so a load after the move uses the new folder. A drive that is not mounted stays the
-  place: the library is empty, the download queue waits, and `storage_refusal` answers 409 for writes, so
-  nothing is written under an empty mount point. The move runs on one thread (`ModelMover`): it holds the
+  place: that kind's list is empty, the download queue waits (it needs both drives), and `storage_refusal`
+  answers 409 for writes to that kind, so nothing is written under an empty mount point. The move runs on one thread (`ModelMover`): it holds the
   server in standby (`g_hold_standby`), lists the files, checks the space with `AVBL`, copies each through
   ftpsrv (`FtpMoveSink`: 8 MiB `pread()`s, one `STOR` of `<name>.part`, `RNFR`/`RNTO`) and checks its size,
   then writes `storage.txt` and switches the folders, deletes the old copies, and loads the model again.

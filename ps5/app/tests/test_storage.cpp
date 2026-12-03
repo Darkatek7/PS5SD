@@ -267,6 +267,25 @@ void test_model_drives() {
         write(f, bad);
         check(read_models_drive(f) == "console", std::string("not an id: ") + bad);
     }
+    // the LoRAs' drive: the second line
+    fs::remove(f);
+    check(read_storage_drives(f).models == "console" && read_storage_drives(f).loras == "console", "no file: both on the console");
+    write(f, "ext1\n");
+    check(read_storage_drives(f).models == "ext1" && read_storage_drives(f).loras == "ext1", "one line: both on that drive");
+    write(f, "ext1\r\n usb2 \r\n");
+    check(read_storage_drives(f).models == "ext1" && read_storage_drives(f).loras == "usb2", "two lines, blanks and CRLF cut");
+    check(read_models_drive(f) == "ext1", "an older build reads the models' drive from it");
+    write(f, "ext1\nsecond line\n");
+    check(read_storage_drives(f).loras == "ext1", "a second line that is no drive: as the models");
+    write(f, "nonsense\nusb1\n");
+    check(read_storage_drives(f).models == "console" && read_storage_drives(f).loras == "usb1", "each line by itself");
+    check(write_storage_drives(f, { "ext1", "usb3" }) && read(f) == "ext1\nusb3\n", "two drives: two lines");
+    check(read_storage_drives(f).models == "ext1" && read_storage_drives(f).loras == "usb3", "and read again");
+    check(!fs::exists(f + ".tmp"), "no temporary file left after two lines");
+    check(write_storage_drives(f, { "console", "console" }) && read(f) == "console\n", "the same drive: one line");
+    check(write_storage_drives(f, { "console", "ext1" }) && !write_storage_drives(f, { "console", "ext9" }) &&
+              !write_storage_drives(f, { "", "ext1" }) && read(f) == "console\next1\n",
+          "a bad id leaves the file as it is");
     fs::remove_all(dir);
 
     // the answer of GET storage
@@ -284,6 +303,14 @@ void test_model_drives() {
     j = nlohmann::json::parse(storage_json(s));
     check(j["models_on"] == nlohmann::json({ { "drive", "ext1" }, { "path", "/mnt/ext1/PS5SD" }, { "there", false } }),
           "models_on");
+    check(j["loras_on"] == nlohmann::json({ { "drive", "console" }, { "path", "/data/PS5SD" }, { "there", true } }),
+          "loras_on: its own drive");
+    s.loras_drive = "usb0";
+    s.loras_path  = "/mnt/usb0/PS5SD";
+    s.loras_there = false;
+    check(nlohmann::json::parse(storage_json(s))["loras_on"] ==
+              nlohmann::json({ { "drive", "usb0" }, { "path", "/mnt/usb0/PS5SD" }, { "there", false } }),
+          "loras_on on another drive");
     check(j["drives"].size() == 3 && j["drives"][0]["id"] == "console" && j["drives"][0]["kind"] == "console" &&
               j["drives"][0]["path"] == "/data" && j["drives"][0]["free"] == 7 && j["drives"][1]["kind"] == "extended" &&
               j["drives"][1]["free"].is_null() && j["drives"][2]["kind"] == "usb" && j["drives"][2]["free"] == 0,

@@ -6237,7 +6237,7 @@
                     },
                     "models_on": {
                       "type": "object",
-                      "description": "Where the models and LoRAs are: `<path>/models` and `<path>/loras`.",
+                      "description": "Where the models are: `<path>/models`.",
                       "properties": {
                         "drive": {
                           "type": "string",
@@ -6263,6 +6263,38 @@
                         "there": {
                           "type": "boolean",
                           "description": "False when that drive is not mounted: the model list is empty, and writes to it answer 409."
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    "loras_on": {
+                      "type": "object",
+                      "description": "Where the LoRAs are: `<path>/loras`. It can be another drive than the models'.",
+                      "properties": {
+                        "drive": {
+                          "type": "string",
+                          "enum": [
+                            "console",
+                            "ext0",
+                            "ext1",
+                            "usb0",
+                            "usb1",
+                            "usb2",
+                            "usb3",
+                            "usb4",
+                            "usb5",
+                            "usb6",
+                            "usb7"
+                          ],
+                          "example": "console"
+                        },
+                        "path": {
+                          "type": "string",
+                          "example": "/data/PS5SD"
+                        },
+                        "there": {
+                          "type": "boolean",
+                          "description": "False when that drive is not mounted: the LoRA list is empty, and writes to it answer 409."
                         }
                       },
                       "additionalProperties": true
@@ -6363,11 +6395,23 @@
                     },
                     "from": {
                       "type": "string",
-                      "example": "console"
+                      "example": "console",
+                      "description": "The drive that the first of `what` was on."
                     },
                     "to": {
                       "type": "string",
                       "example": "ext1"
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras"
+                        ]
+                      },
+                      "description": "What this move moves; empty while none has run."
                     },
                     "file": {
                       "type": "string",
@@ -6383,7 +6427,7 @@
                     },
                     "files_total": {
                       "type": "integer",
-                      "description": "Files in both folders."
+                      "description": "Files in the folders that move."
                     },
                     "files_done": {
                       "type": "integer",
@@ -6439,7 +6483,7 @@
         ],
         "operationId": "moveModels",
         "summary": "Move the models and LoRAs to another drive",
-        "description": "Moves the folders `models` and `loras`, with every file in them, to `PS5SD/` on another drive, in the background. The model is unloaded; each file is copied through ftpsrv and its size checked; then `/data/PS5SD/storage.txt` names the drive, the app uses its folders, the old copies are deleted and the model loads again. A failure or a cancel before the switch leaves everything where it was; copies made so far stay and are skipped next time, as is a file of 16 MiB or more that is there with the same size (smaller files are always copied). The files to copy plus 1 GiB must be free there. Poll `GET` for the progress.",
+        "description": "Moves the folders `models` and `loras`, with every file in them, to `PS5SD/` on another drive, in the background. `what` names one of them to move only that one; a folder that is on the drive already is left out. The model is unloaded; each file is copied through ftpsrv and its size checked; then `/data/PS5SD/storage.txt` names the drive (the models' on its first line, the LoRAs' on a second one when it is another), the app uses its folders, the old copies are deleted and the model loads again. A failure or a cancel before the switch leaves everything where it was; copies made so far stay and are skipped next time, as is a file of 16 MiB or more that is there with the same size (smaller files are always copied). The files to copy plus 1 GiB must be free there. Poll `GET` for the progress.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6466,6 +6510,21 @@
                       "usb7"
                     ],
                     "example": "ext1"
+                  },
+                  "what": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "models",
+                        "loras"
+                      ]
+                    },
+                    "description": "What moves. Left out: both.",
+                    "example": [
+                      "loras"
+                    ]
                   }
                 }
               }
@@ -6495,11 +6554,23 @@
                     },
                     "from": {
                       "type": "string",
-                      "example": "console"
+                      "example": "console",
+                      "description": "The drive that the first of `what` was on."
                     },
                     "to": {
                       "type": "string",
                       "example": "ext1"
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras"
+                        ]
+                      },
+                      "description": "What this move moves; empty while none has run."
                     },
                     "file": {
                       "type": "string",
@@ -6515,7 +6586,7 @@
                     },
                     "files_total": {
                       "type": "integer",
-                      "description": "Files in both folders."
+                      "description": "Files in the folders that move."
                     },
                     "files_done": {
                       "type": "integer",
@@ -6615,11 +6686,23 @@
                     },
                     "from": {
                       "type": "string",
-                      "example": "console"
+                      "example": "console",
+                      "description": "The drive that the first of `what` was on."
                     },
                     "to": {
                       "type": "string",
                       "example": "ext1"
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras"
+                        ]
+                      },
+                      "description": "What this move moves; empty while none has run."
                     },
                     "file": {
                       "type": "string",
@@ -6635,7 +6718,7 @@
                     },
                     "files_total": {
                       "type": "integer",
-                      "description": "Files in both folders."
+                      "description": "Files in the folders that move."
                     },
                     "files_done": {
                       "type": "integer",

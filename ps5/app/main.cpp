@@ -187,7 +187,7 @@ constexpr const char * kDocs    = "/app0/docs";  // the Help tab's docs (scripts
 constexpr const char * kOutputs = "/data/PS5SD/outputs";
 constexpr const char * kEmbeddings = "/data/PS5SD/embeddings";
 constexpr const char * kUpscalers = "/data/PS5SD/upscalers";  // ESRGAN models: hires fix and the Upscale button
-constexpr const char * kStorage = "/data/PS5SD/storage.txt";  // the drive that holds models and LoRAs (model_move.hpp)
+constexpr const char * kStorage = "/data/PS5SD/storage.txt";  // the drives that hold the models and the LoRAs (storage.hpp)
 constexpr const char * kPresets = "/data/PS5SD/presets";
 constexpr const char * kTags    = "/data/PS5SD/tags";  // tag files for the prompt's completion
 constexpr const char * kPrompts = "/data/PS5SD/prompts.json";  // the web UI's prompt history
@@ -203,15 +203,18 @@ constexpr int          kSwitchWaitSeconds = 600;  // how long a client that aske
 AppStatus g_status;
 ConsoleStats g_console;  // the temperature, power, fan and load (console_stats.hpp)
 
-// Where the models and the LoRAs are: <root>/models and <root>/loras, the root /data/PS5SD or
-// /mnt/<drive>/PS5SD after a move (storage.txt, model_move.hpp). Read at the start and changed only by
-// a move, while the server has no model loaded. g_models_there is false while that drive is not
-// mounted: the library is empty then, and nothing is written there.
+// Where the models and the LoRAs are: <root>/models and <root>/loras, each root /data/PS5SD or
+// /mnt/<drive>/PS5SD after a move (storage.txt, model_move.hpp). The two can be on different drives.
+// Read at the start and changed only by a move, while the server has no model loaded. g_models_there
+// and g_loras_there are false while that kind's drive is not mounted: its list is empty then, and
+// nothing is written there.
 std::mutex        g_root_mutex;
 std::string       g_models_drive = "console";
+std::string       g_loras_drive  = "console";
 std::string       g_models_dir   = "/data/PS5SD/models";
 std::string       g_loras_dir    = "/data/PS5SD/loras";
 std::atomic<bool> g_models_there{ true };
+std::atomic<bool> g_loras_there{ true };
 
 std::string models_dir() {
     std::lock_guard<std::mutex> lock(g_root_mutex);
@@ -223,9 +226,10 @@ std::string loras_dir() {
     return g_loras_dir;
 }
 
-std::string models_drive() {
+// The drives of both, read together.
+StorageDrives storage_drives_now() {
     std::lock_guard<std::mutex> lock(g_root_mutex);
-    return g_models_drive;
+    return StorageDrives{ g_models_drive, g_loras_drive };
 }
 
 // The model library as it is now (a copy: a move may change the root meanwhile).
@@ -293,31 +297,46 @@ std::string storage_info_json() {
             d.free_bytes = static_cast<int64_t>(free_bytes);
         }
     }
-    s.models_drive = models_drive();
-    s.models_path  = drive_root(s.models_drive);
-    s.models_there = drive_there("/mnt", s.models_drive);
-    if (s.models_there != g_models_there.exchange(s.models_there)) {
-        // the drive came or went: the download queue goes on or waits
-        std::printf("ps5sd: the drive %s %s\n", s.models_drive.c_str(), s.models_there ? "is there again" : "is gone");
-        downloader_set_roots(models_dir(), loras_dir(), s.models_there);  // as they are now: a move may have switched them
+    const StorageDrives on = storage_drives_now();
+    s.models_drive = on.models;
+    s.models_path  = drive_root(on.models);
+    s.models_there = drive_there("/mnt", on.models);
+    s.loras_drive  = on.loras;
+    s.loras_path   = drive_root(on.loras);
+    s.loras_there  = drive_there("/mnt", on.loras);
+    const bool models_changed = s.models_there != g_models_there.exchange(s.models_there);
+    const bool loras_changed  = s.loras_there != g_loras_there.exchange(s.loras_there);
+    if (models_changed || loras_changed) {
+        // a drive came or went: the download queue goes on or waits (it needs both)
+        if (models_changed) {
+            std::printf("ps5sd: the drive %s %s\n", on.models.c_str(), s.models_there ? "is there again" : "is gone");
+        }
+        if (loras_changed && (on.loras != on.models || !models_changed)) {
+            std::printf("ps5sd: the drive %s %s\n", on.loras.c_str(), s.loras_there ? "is there again" : "is gone");
+        }
+        // as they are now: a move may have switched them
+        downloader_set_roots(models_dir(), loras_dir(), s.models_there && s.loras_there);
     }
     return storage_json(s);
 }
 
 // ---- Models and LoRAs on another drive (model_move.hpp) ----------------------------------
 
-// Sets where models and LoRAs are, for the routes, the library and the downloader.
-void set_storage_root(const std::string & drive) {
-    const std::string root  = drive_root(drive);
-    const bool        there = drive_there("/mnt", drive);
+// Sets where the models and the LoRAs are, for the routes, the library and the downloader. Downloads
+// wait while one of the two drives is not there.
+void set_storage_root(const StorageDrives & on) {
+    const std::string models = drive_root(on.models) + "/models", loras = drive_root(on.loras) + "/loras";
+    const bool        models_there = drive_there("/mnt", on.models), loras_there = drive_there("/mnt", on.loras);
     {
         std::lock_guard<std::mutex> lock(g_root_mutex);
-        g_models_drive = drive;
-        g_models_dir   = root + "/models";
-        g_loras_dir    = root + "/loras";
+        g_models_drive = on.models;
+        g_loras_drive  = on.loras;
+        g_models_dir   = models;
+        g_loras_dir    = loras;
     }
-    g_models_there = there;
-    downloader_set_roots(root + "/models", root + "/loras", there);
+    g_models_there = models_there;
+    g_loras_there  = loras_there;
+    downloader_set_roots(models, loras, models_there && loras_there);
 }
 
 // The worker loads no model while this is set: a move of the models runs.
@@ -1413,36 +1432,45 @@ std::unique_ptr<MoveSink> make_move_sink(std::string & error) {
     return ftp;
 }
 
-// All files are on the new drive (the mover made its folders): storage.txt names it, and the routes,
-// the library and the downloader use its folders from now on.
-bool move_commit(const std::string & to, std::string & error) {
-    const std::string root = drive_root(to);
-    if (!write_models_drive(kStorage, to)) {
+// All files are on the new drive (the mover made its folders): storage.txt names it for the kinds
+// that moved (an empty what: both), and the routes, the library and the downloader use its folders
+// from now on.
+bool move_commit(const std::string & to, const std::vector<std::string> & what, std::string & error) {
+    StorageDrives on = storage_drives_now();
+    for (const char * kind : { "models", "loras" }) {
+        if (what.empty() || std::find(what.begin(), what.end(), kind) != what.end()) {
+            (std::string(kind) == "models" ? on.models : on.loras) = to;
+        }
+    }
+    if (!write_storage_drives(kStorage, on)) {
         error = "could not write " + std::string(kStorage);
         return false;
     }
-    set_storage_root(to);
-    std::printf("ps5sd: models and LoRAs are on %s now (%s)\n", to.c_str(), root.c_str());
+    set_storage_root(on);
+    std::printf("ps5sd: %s are on %s now (%s); models on %s, LoRAs on %s\n", move_what_text(what).c_str(), to.c_str(),
+                drive_root(to).c_str(), on.models.c_str(), on.loras.c_str());
     return true;
 }
 
 // The TV's phase and the log, at each step of a move.
 void on_move_state(const MoveState & st) {
+    const std::string what  = move_what_text(st.what);  // "the models", "the LoRAs", "the models and LoRAs"
+    const std::string title = "Moving " + what;
     if (st.state == "preparing") {
-        set_phase("Moving the models", "Unloading the model, checking the space on " + st.to);
+        set_phase(title, "Unloading the model, checking the space on " + st.to);
     } else if (st.state == "copying") {
-        set_phase("Moving the models",
-                  gigabytes_text(st.bytes_done) + " of " + gigabytes_text(st.bytes_total) + " to " + st.to);
+        set_phase(title, gigabytes_text(st.bytes_done) + " of " + gigabytes_text(st.bytes_total) + " to " + st.to);
     } else if (st.state == "deleting") {
-        set_phase("Moving the models", "Deleting the old copies on " + st.from);
+        set_phase(title, "Deleting the old copies");
     } else if (st.state == "done" || st.state == "failed" || st.state == "cancelled") {
-        std::printf("ps5sd: move of the models from %s to %s %s after %.0f s: %llu of %llu files, %s copied%s%s\n",
+        std::printf("ps5sd: move of %s from %s to %s %s after %.0f s: %llu of %llu files, %s copied%s%s\n", what.c_str(),
                     st.from.c_str(), st.to.c_str(), st.state.c_str(), st.seconds, (unsigned long long) st.files_done,
                     (unsigned long long) st.files_total, gigabytes_text(st.bytes_done).c_str(),
                     st.error.empty() ? "" : "; ", (st.error + st.warning).c_str());
-        notify_outcome(st.state == "done"        ? ("PS5SD: the models are on " + st.to + " now").c_str()
-                       : st.state == "cancelled" ? "PS5SD: the move of the models was cancelled"
-                                                 : "PS5SD: the move of the models failed, see the web UI");
+        notify_outcome((st.state == "done"        ? "PS5SD: " + what + " are on " + st.to + " now"
+                        : st.state == "cancelled" ? "PS5SD: the move of " + what + " was cancelled"
+                                                  : "PS5SD: the move of " + what + " failed, see the web UI")
+                           .c_str());
     }
 }
 
@@ -1472,22 +1500,38 @@ void stop_model_move() {
     mover().cancel();  // ignored when none runs, and once the old copies are being deleted
 }
 
-// POST storage/move {"to": "<drive>"}: the HTTP status, the state (or the error) in out.
+// POST storage/move {"to": "<drive>", "what": ["models", "loras"]}: the HTTP status, the state (or the
+// error) in out. Without what, both move.
 int start_move(const std::string & body, std::string & out) {
     const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
     if (!j.is_object() || !j.contains("to") || !j["to"].is_string()) {
         out = error_json("the body must be {\"to\": \"<drive>\"}: console, ext0, ext1 or usb0 to usb7", "invalid_request");
         return 400;
     }
-    const std::string to = j["to"].get<std::string>(), from = models_drive();
-    if (!storage_drive_ok(to)) {
-        out = error_json("no such drive: " + to + "; it is console, ext0, ext1 or usb0 to usb7", "invalid_request");
+    std::vector<std::string> asked;
+    if (j.contains("what") && !j["what"].is_null()) {
+        const nlohmann::json & w  = j["what"];
+        bool                   ok = w.is_array() && !w.empty();
+        for (size_t i = 0; ok && i < w.size(); i++) {
+            ok = w[i].is_string();
+            if (ok) {
+                asked.push_back(w[i].get<std::string>());
+            }
+        }
+        if (!ok) {
+            out = error_json("what must be a list of \"models\" and \"loras\", with at least one of them", "invalid_request");
+            return 400;
+        }
+    }
+    const std::string to = j["to"].get<std::string>();
+    MovePlan          plan;
+    std::string       plan_error;
+    if (!plan_move(to, asked, storage_drives_now(), plan, plan_error)) {
+        out = error_json(plan_error, "invalid_request");
         return 400;
     }
-    if (to == from) {
-        out = error_json("the models and LoRAs are on " + to + " already", "invalid_request");
-        return 400;
-    }
+    const std::string & from = plan.from;
+    const std::string   what = move_what_text(plan.what);
     if (!drive_there("/mnt", to)) {
         out = error_json("nothing is mounted at /mnt/" + to, "invalid_request");
         return 400;
@@ -1498,60 +1542,62 @@ int start_move(const std::string & body, std::string & out) {
         return 409;
     }
     if (mover().running()) {
-        out = error_json("a move of the models runs already", "conflict");
+        out = error_json("a move of the models or LoRAs runs already", "conflict");
         return 409;
     }
     if (g_switching || g_switch_pending) {
-        out = error_json("the server is switching the model; move the models when it is done", "switching");
+        out = error_json("the server is switching the model; move " + what + " when it is done", "switching");
         return 409;
     }
     if (const int jobs = sd_server_jobs_pending(); jobs > 0) {
         out = error_json(std::to_string(jobs) + (jobs == 1 ? " image job is" : " image jobs are") +
-                             " queued or running; move the models when they are done, or cancel them",
+                             " queued or running; move " + what + " when they are done, or cancel them",
                          "conflict");
         return 409;
     }
     if (downloader_busy()) {
-        out = error_json("a download is queued or running; move the models when it is done, or cancel it", "conflict");
+        out = error_json("a download is queued or running; move " + what + " when it is done, or cancel it", "conflict");
         return 409;
     }
-    MoveRoots roots;
-    roots.from          = { drive_root(from) + "/models", drive_root(from) + "/loras" };
-    roots.to            = { drive_root(to) + "/models", drive_root(to) + "/loras" };
-    roots.to_drive_path = to == "console" ? "/data" : "/mnt/" + to;
     std::string error;
     {
         // an upload or a lookup that writes into the folders now would leave its file behind in the old ones
         std::lock_guard<std::mutex> lock(g_move_gate);
         if (g_folder_writes > 0) {
-            out = error_json("a file is being uploaded, or a model or LoRA looked up; move the models when it is done",
+            out = error_json("a file is being uploaded, or a model or LoRA looked up; move " + what + " when it is done",
                              "conflict");
             return 409;
         }
-        if (!mover().start(from, to, roots, error)) {
+        if (!mover().start(from, to, plan.roots, error)) {
             out = error_json(error, "conflict");
             return 409;
         }
     }
-    std::printf("ps5sd: move of the models from %s to %s asked for\n", from.c_str(), to.c_str());
+    std::printf("ps5sd: move of %s from %s to %s asked for\n", what.c_str(), from.c_str(), to.c_str());
     out = move_state_json(mover().state());
     return 202;
 }
 
-// Why a request may not run now because of where the models are, "" when it may. While they move,
-// nothing writes into their folders or loads a model (ask_switch says so itself); while the drive
-// that holds them is not there, nothing is written to its empty mount point. Called with g_move_gate held.
-std::string storage_refusal_locked(bool files, bool download) {
-    if (!files && !download) {
+// Why a request may not run now because of where the models or the LoRAs are, "" when it may. models
+// and loras say which folders it writes into; a download may go to either. While a move runs (of
+// either kind: the server has no model then), nothing writes into the folders or loads a model
+// (ask_switch says so itself); while the drive that holds a kind is not there, nothing is written
+// to its empty mount point. Called with g_move_gate held.
+std::string storage_refusal_locked(bool models, bool loras, bool download) {
+    if (!models && !loras && !download) {
         return "";
     }
     if (mover().running()) {
         const MoveState st = mover().state();
-        return "the models and LoRAs are being moved to " + st.to + "; try again when the move is done";
+        return move_what_text(st.what) + " are being moved to " + st.to + "; try again when the move is done";
     }
-    const std::string drive = models_drive();
-    if (!drive_there("/mnt", drive)) {
-        return "the drive " + drive + " that holds the models and LoRAs is not there; plug it in, or move them to "
+    const StorageDrives on = storage_drives_now();
+    const bool models_gone = (models || download) && !drive_there("/mnt", on.models);
+    const bool loras_gone  = (loras || download) && !drive_there("/mnt", on.loras);
+    if (models_gone || loras_gone) {
+        const std::string & drive = models_gone ? on.models : on.loras;
+        const std::string   what  = on.models == on.loras ? "the models and LoRAs" : models_gone ? "the models" : "the LoRAs";
+        return "the drive " + drive + " that holds " + what + " is not there; plug it in, or move them to "
                "another drive under Settings, Storage (with the drive gone, that only switches to its folders)";
     }
     return "";
@@ -1565,12 +1611,13 @@ class FolderWrite {
         if (m == "GET" || p == "storage/move") {
             return "";
         }
-        const bool files = p.rfind("models", 0) == 0 || p.rfind("loras", 0) == 0 || p.rfind("uploads/models/", 0) == 0 ||
-                           p.rfind("uploads/loras/", 0) == 0;
+        const bool models = p.rfind("models", 0) == 0 || p.rfind("uploads/models/", 0) == 0;
+        const bool loras  = p.rfind("loras", 0) == 0 || p.rfind("uploads/loras/", 0) == 0;
+        const bool files  = models || loras;
         const bool download = m == "POST" && (p == "downloads" || (p.rfind("downloads/", 0) == 0 && p.size() > 16 &&
                                                                      p.compare(p.size() - 6, 6, "/retry") == 0));
         std::lock_guard<std::mutex> lock(g_move_gate);
-        const std::string           why = storage_refusal_locked(files, download);
+        const std::string           why = storage_refusal_locked(models, loras, download);
         if (why.empty() && files) {
             g_folder_writes++;
             counted_ = true;
@@ -2985,10 +3032,15 @@ int main(int, char **) {
     }
     // Models and LoRAs: on the console, or on the drive storage.txt names. A drive that is not
     // mounted stays their place (nothing is made under its empty mount point), and GET storage says so.
-    set_storage_root(read_models_drive(kStorage));
+    // The LoRAs can be on another drive than the models (the file's second line).
+    const StorageDrives stored = read_storage_drives(kStorage);
+    set_storage_root(stored);
     if (g_models_there) {
-        mkdir(drive_root(models_drive()).c_str(), 0777);
+        mkdir(drive_root(stored.models).c_str(), 0777);
         mkdir(models_dir().c_str(), 0777);
+    }
+    if (g_loras_there) {
+        mkdir(drive_root(stored.loras).c_str(), 0777);
         mkdir(loras_dir().c_str(), 0777);
     }
     // stdout and stderr to a file the PC can fetch over FTP. Both append: with
@@ -3004,8 +3056,9 @@ int main(int, char **) {
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
     std::printf("ps5sd: version " PS5SD_VERSION ", stable-diffusion.cpp %s (%s)\n", sd_version(), sd_commit());
-    std::printf("ps5sd: models and LoRAs on %s (%s)%s\n", models_drive().c_str(), drive_root(models_drive()).c_str(),
-                g_models_there ? "" : ", which is not mounted");
+    std::printf("ps5sd: models on %s (%s)%s, LoRAs on %s (%s)%s\n", stored.models.c_str(), models_dir().c_str(),
+                g_models_there ? "" : ", which is not mounted", stored.loras.c_str(), loras_dir().c_str(),
+                g_loras_there ? "" : ", which is not mounted");
     std::set_terminate(on_terminate);
     ggml_set_abort_callback(on_ggml_abort);
     load_settings();
@@ -3109,7 +3162,7 @@ int main(int, char **) {
         DownloaderConfig dl;
         dl.models_dir         = models_dir();
         dl.loras_dir          = loras_dir();
-        dl.roots_there        = g_models_there;
+        dl.roots_there        = g_models_there && g_loras_there;
         dl.upscalers_dir      = kUpscalers;
         dl.presets_dir        = kPresets;
         dl.queue_file         = std::string(kDir) + "/downloads.json";

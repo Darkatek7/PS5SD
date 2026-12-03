@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -144,6 +145,9 @@ struct Env {
     std::atomic<bool> commit_saw_all{ false };
     bool              enter_ok = true, commit_ok = true, throw_in_commit = false;
     std::string       commit_to;
+    std::vector<std::string> commit_what;
+    std::string       storage_file;   // set: the commit writes it (write_storage_drives), as the app does
+    StorageDrives     storage_after;  // what it writes
     bool              free_known = true;
     uint64_t          free_bytes = 100ull * 1000 * 1000 * 1000;
     std::string       free_path;
@@ -165,6 +169,7 @@ struct Env {
         fs::create_directories(base / "from");
         roots.from          = { from_models.string(), from_loras.string() };
         roots.to            = { to_models.string(), to_loras.string() };
+        roots.what          = { "models", "loras" };
         roots.to_drive_path = "/mnt/ext1";
     }
     ~Env() { fs::remove_all(base); }
@@ -179,9 +184,14 @@ struct Env {
             return enter_ok;
         };
         h.leave_standby = [this] { leave++; };
-        h.commit        = [this](const std::string & to, std::string & error) {
+        h.commit        = [this](const std::string & to, const std::vector<std::string> & what, std::string & error) {
             commits++;
-            commit_to = to;
+            commit_to   = to;
+            commit_what = what;
+            if (!storage_file.empty() && commit_ok && !throw_in_commit && !write_storage_drives(storage_file, storage_after)) {
+                error = "storage.txt cannot be written.";
+                return false;
+            }
             bool all  = true;
             for (const std::string & f : expected_at_commit) {
                 all = all && fs::exists(f);
@@ -771,6 +781,9 @@ void test_refused_starts() {
     check(!mover.start("console", "ext1", same, error), "the source inside the destination");
     same.to = { e.roots.to[0] };
     check(!mover.start("console", "ext1", same, error), "different numbers of folders");
+    same      = e.roots;
+    same.what = { "models" };
+    check(!mover.start("console", "ext1", same, error), "kinds that do not match the folders");
     same.from.clear();
     same.to.clear();
     check(!mover.start("console", "ext1", same, error), "no folders");
@@ -805,7 +818,10 @@ void test_state_json() {
     s.bytes_done  = 4294967296ull;
     s.seconds     = 12.5;
     const auto j  = nlohmann::json::parse(move_state_json(s));
-    check(j.size() == 12, "twelve fields: " + std::to_string(j.size()));
+    check(j.size() == 13, "thirteen fields: " + std::to_string(j.size()));
+    check(j["what"].is_array() && j["what"].empty(), "what: empty while nothing moves");
+    s.what = { "loras" };
+    check(nlohmann::json::parse(move_state_json(s))["what"] == nlohmann::json::array({ "loras" }), "what: the kinds");
     check(j["state"] == "copying" && j["from"] == "console" && j["to"] == "ext1" && j["file"] == s.file && j["error"] == "e" &&
               j["warning"] == "w",
           "the texts");
@@ -816,12 +832,226 @@ void test_state_json() {
     check(nlohmann::json::parse(move_state_json(s)).contains("file"), "a file name that is not UTF-8 does not throw");
 }
 
+
+// plan_move: which kinds move, from where, and where both are afterwards.
+void test_plan() {
+    MovePlan    p;
+    std::string error;
+    const StorageDrives both_console{ "console", "console" };
+
+    check(plan_move("ext1", {}, both_console, p, error) && p.what == std::vector<std::string>({ "models", "loras" }) &&
+              p.from == "console" && p.after.models == "ext1" && p.after.loras == "ext1",
+          "no what: both");
+    check(p.roots.from == std::vector<std::string>({ "/data/PS5SD/models", "/data/PS5SD/loras" }) &&
+              p.roots.to == std::vector<std::string>({ "/mnt/ext1/PS5SD/models", "/mnt/ext1/PS5SD/loras" }) &&
+              p.roots.what == p.what && p.roots.to_drive_path == "/mnt/ext1",
+          "the folders of both");
+
+    check(plan_move("usb1", { "loras" }, both_console, p, error) && p.what == std::vector<std::string>({ "loras" }) &&
+              p.from == "console" && p.after.models == "console" && p.after.loras == "usb1" &&
+              p.roots.from == std::vector<std::string>({ "/data/PS5SD/loras" }) &&
+              p.roots.to == std::vector<std::string>({ "/mnt/usb1/PS5SD/loras" }) && p.roots.to_drive_path == "/mnt/usb1",
+          "only the LoRAs");
+    check(plan_move("ext0", { "models" }, both_console, p, error) && p.what == std::vector<std::string>({ "models" }) &&
+              p.after.models == "ext0" && p.after.loras == "console",
+          "only the models");
+    check(plan_move("ext1", { "loras", "models", "loras" }, both_console, p, error) &&
+              p.what == std::vector<std::string>({ "models", "loras" }),
+          "any order, named twice: models first, each once");
+
+    // apart already
+    const StorageDrives apart{ "ext1", "usb1" };
+    check(plan_move("console", {}, apart, p, error) && p.what == std::vector<std::string>({ "models", "loras" }) &&
+              p.from == "ext1" && p.roots.from == std::vector<std::string>({ "/mnt/ext1/PS5SD/models", "/mnt/usb1/PS5SD/loras" }) &&
+              p.roots.to == std::vector<std::string>({ "/data/PS5SD/models", "/data/PS5SD/loras" }) &&
+              p.roots.to_drive_path == "/data" && p.after.models == "console" && p.after.loras == "console",
+          "from two drives to one");
+    check(plan_move("ext1", {}, apart, p, error) && p.what == std::vector<std::string>({ "loras" }) && p.from == "usb1" &&
+              p.after.models == "ext1" && p.after.loras == "ext1",
+          "a kind that is there already is left out");
+    check(plan_move("usb1", {}, apart, p, error) && p.what == std::vector<std::string>({ "models" }) && p.from == "ext1" &&
+              p.after.models == "usb1" && p.after.loras == "usb1",
+          "and the other way round");
+
+    // refused
+    check(!plan_move("ext1", { "models" }, apart, p, error) && error == "the models are on ext1 already", "models there: " + error);
+    check(!plan_move("usb1", { "loras" }, apart, p, error) && error == "the LoRAs are on usb1 already", "LoRAs there: " + error);
+    check(!plan_move("console", {}, both_console, p, error) && error == "the models and LoRAs are on console already",
+          "both there: " + error);
+    check(!plan_move("ext1", { "presets" }, both_console, p, error) && error.find("presets") != std::string::npos,
+          "a kind that is none: " + error);
+    check(!plan_move("ext7", {}, both_console, p, error) && !plan_move("", { "loras" }, both_console, p, error) &&
+              !plan_move("/mnt/ext1", {}, both_console, p, error),
+          "a drive that is none");
+    check(p.what.empty() && p.roots.from.empty(), "a refused plan is empty");
+
+    check(move_what_text({ "models", "loras" }) == "the models and LoRAs" && move_what_text({ "loras" }) == "the LoRAs" &&
+              move_what_text({ "models" }) == "the models",
+          "move_what_text");
+}
+
+// A tree with the drives of a console under base: base/data, base/mnt/ext1, base/mnt/usb1.
+struct Drives {
+    fs::path base;
+    explicit Drives(const std::string & name) {
+        base = fs::temp_directory_path() / ("ps5sd-test-move-" + name);
+        fs::remove_all(base);
+        fs::create_directories(base / "data" / "PS5SD");
+        fs::create_directories(base / "mnt" / "ext1");
+        fs::create_directories(base / "mnt" / "usb1");
+    }
+    ~Drives() { fs::remove_all(base); }
+    std::string mnt() const { return (base / "mnt").string(); }
+    std::string console() const { return (base / "data").string(); }
+    fs::path    root(const std::string & drive) const { return drive_root(drive, mnt(), console()); }
+    std::string storage() const { return (base / "data" / "PS5SD" / "storage.txt").string(); }
+};
+
+// Every file under dir with its bytes, by its relative path.
+std::map<std::string, std::string> tree_of(const fs::path & dir) {
+    std::map<std::string, std::string> out;
+    std::error_code                    ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file()) {
+            out[fs::relative(it->path(), dir).string()] = read(it->path());
+        }
+    }
+    return out;
+}
+
+// Only the LoRAs move: the models and their drive stay as they are.
+void test_loras_only() {
+    Drives d("loras-only");
+    Env    e("loras-only-env");
+    write(d.root("console") / "models" / "diffusion_models" / "a.gguf", bytes_of('a', 1000));
+    write(d.root("console") / "models" / "vae" / "v.safetensors", bytes_of('v', 300));
+    write(d.root("console") / "loras" / "l.safetensors", bytes_of('l', 500));
+    write(d.root("console") / "loras" / "l.json", bytes_of('j', 20));
+    write(d.root("console") / "loras" / "sub" / "m.safetensors", bytes_of('m', 250));
+    const auto models_before = tree_of(d.root("console") / "models");
+
+    const StorageDrives now{ "console", "console" };
+    check(write_storage_drives(d.storage(), now) && read(d.storage()) == "console\n", "storage.txt before");
+    MovePlan    plan;
+    std::string error;
+    check(plan_move("usb1", { "loras" }, now, plan, error, d.mnt(), d.console()), "planned: " + error);
+    e.roots         = plan.roots;
+    e.storage_file  = d.storage();
+    e.storage_after = plan.after;
+    ModelMover mover(e.hooks(), 0);
+    check(e.run(mover, plan.from, "usb1"), "runs");
+    const MoveState s = mover.state();
+    check(s.state == "done" && s.what == std::vector<std::string>({ "loras" }) && s.from == "console" && s.to == "usb1" &&
+              s.files_total == 3 && s.files_done == 3 && s.bytes_total == 770,
+          "done, three files: " + move_state_json(s));
+    check(e.commits == 1 && e.commit_to == "usb1" && e.commit_what == std::vector<std::string>({ "loras" }), "the commit names the LoRAs");
+    check(read(d.storage()) == "console\nusb1\n" && read_storage_drives(d.storage()).models == "console" &&
+              read_storage_drives(d.storage()).loras == "usb1",
+          "storage.txt: the models' drive stays, the LoRAs' is new");
+    check(tree_of(d.root("console") / "models") == models_before, "every file under models is as it was");
+    check(!fs::exists(d.root("usb1") / "models"), "no models folder made on the drive");
+    check(read(d.root("usb1") / "loras" / "l.safetensors") == bytes_of('l', 500) &&
+              read(d.root("usb1") / "loras" / "l.json") == bytes_of('j', 20) &&
+              read(d.root("usb1") / "loras" / "sub" / "m.safetensors") == bytes_of('m', 250),
+          "the LoRAs and their info are on the drive");
+    check(files_under(d.root("console") / "loras") == 0 && fs::is_directory(d.root("console") / "loras") &&
+              !fs::exists(d.root("console") / "loras" / "sub"),
+          "the old copies are gone, the folder stays");
+    check(e.free_path == (fs::path(d.mnt()) / "usb1").string(), "the room asked of the drive: " + e.free_path);
+
+    // the models follow later: from two drives to one, each kind from its own
+    const StorageDrives apart = read_storage_drives(d.storage());
+    check(plan_move("ext1", {}, apart, plan, error, d.mnt(), d.console()) && plan.what.size() == 2, "both to ext1: " + error);
+    Env e2("loras-only-env2");
+    e2.roots         = plan.roots;
+    e2.storage_file  = d.storage();
+    e2.storage_after = plan.after;
+    ModelMover m2(e2.hooks(), 0);
+    check(e2.run(m2, plan.from, "ext1"), "runs");
+    const MoveState s2 = m2.state();
+    check(s2.state == "done" && s2.what == std::vector<std::string>({ "models", "loras" }) && s2.from == "console" &&
+              s2.files_total == 5 && s2.bytes_total == 2070,
+          "done from two drives: " + move_state_json(s2));
+    check(read(d.storage()) == "ext1\n", "storage.txt: one line again");
+    check(tree_of(d.root("ext1") / "models") == models_before && files_under(d.root("ext1") / "loras") == 3 &&
+              files_under(d.root("console") / "models") == 0 && files_under(d.root("usb1") / "loras") == 0,
+          "all on ext1, both sources empty");
+}
+
+// A move that fails or is cancelled leaves storage.txt byte for byte as it was.
+void test_storage_file_kept() {
+    for (const bool cancel : { false, true }) {
+        Drives d(cancel ? "kept-cancel" : "kept-fail");
+        Env    e(cancel ? "kept-cancel-env" : "kept-fail-env");
+        write(d.root("ext1") / "models" / "a.gguf", bytes_of('a', 100));
+        write(d.root("usb1") / "loras" / "l.safetensors", bytes_of('l', 50));
+        write(d.root("usb1") / "loras" / "m.safetensors", bytes_of('m', 60));
+        const StorageDrives now{ "ext1", "usb1" };
+        check(write_storage_drives(d.storage(), now), "storage.txt before");
+        const std::string before = read(d.storage());
+        MovePlan          plan;
+        std::string       error;
+        check(plan_move("console", { "loras" }, now, plan, error, d.mnt(), d.console()), "planned: " + error);
+        e.roots         = plan.roots;
+        e.storage_file  = d.storage();
+        e.storage_after = plan.after;
+        ModelMover mover(e.hooks(), 0);
+        e.put_hook = [&](int call, const std::string &, const std::string &, const std::atomic<bool> &,
+                         const std::function<void(uint64_t)> &, std::string & err) -> std::optional<bool> {
+            if (call != 2) {
+                return std::nullopt;
+            }
+            if (cancel) {
+                mover.cancel();
+                err = "stopped";
+            } else {
+                err = "the drive is full";
+            }
+            return false;
+        };
+        check(e.run(mover, plan.from, "console"), "runs");
+        const MoveState s = mover.state();
+        check(s.state == (cancel ? "cancelled" : "failed") && e.commits == 0, "ended without a commit: " + move_state_json(s));
+        check(read(d.storage()) == before && before == "ext1\nusb1\n", "storage.txt as it was");
+        check(files_under(d.root("usb1") / "loras") == 2 && files_under(d.root("ext1") / "models") == 1, "the sources are whole");
+        check(!fs::exists(d.root("console") / "models"), "nothing of the models was touched");
+    }
+}
+
+// One kind's drive is gone (its folder is not there): the other kind is copied, and both are on the new drive.
+void test_one_source_gone() {
+    Drives d("one-gone");
+    Env    e("one-gone-env");
+    write(d.root("ext1") / "models" / "a.gguf", bytes_of('a', 100));
+    // the LoRAs were on usb1, which is unplugged: /mnt/usb1 is an empty mount point
+    const StorageDrives now{ "ext1", "usb1" };
+    check(write_storage_drives(d.storage(), now), "storage.txt before");
+    MovePlan    plan;
+    std::string error;
+    check(plan_move("console", {}, now, plan, error, d.mnt(), d.console()), "planned: " + error);
+    e.roots         = plan.roots;
+    e.storage_file  = d.storage();
+    e.storage_after = plan.after;
+    ModelMover mover(e.hooks(), 0);
+    check(e.run(mover, plan.from, "console"), "runs");
+    const MoveState s = mover.state();
+    check(s.state == "done" && s.files_total == 1 && s.files_done == 1 && s.warning.empty(), "done with the one file: " + move_state_json(s));
+    check(read(d.storage()) == "console\n" && read(d.root("console") / "models" / "a.gguf") == bytes_of('a', 100) &&
+              fs::is_directory(d.root("console") / "loras"),
+          "both on the console, the LoRAs' folder made");
+    check(!fs::exists(d.root("usb1")), "nothing written to the drive that is gone");
+}
+
 }  // namespace
 
 int main() {
     test_local_sink();
     test_state_json();
     test_refused_starts();
+    test_plan();
+    test_loras_only();
+    test_storage_file_kept();
+    test_one_source_gone();
     test_full_move();
     test_skip_and_overwrite();
     test_small_files_copied_again();

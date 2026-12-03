@@ -1,8 +1,10 @@
   // ---------- move the models and LoRAs to another drive ----------
   // They can live on the console's SSD (the folder /data/PS5SD), on extended storage (/mnt/ext0, /mnt/ext1) or on
-  // a USB drive (/mnt/usb0 to usb7). GET /ps5sd/v1/app/storage tells where (models_on) and the drives they can go
-  // to (drives). POST /ps5sd/v1/app/storage/move {"to": "ext1"} starts a move of all of them (202), GET follows it
-  // and DELETE asks it to stop. The app unloads the model, copies each file and checks its size, switches the
+  // a USB drive (/mnt/usb0 to usb7). GET /ps5sd/v1/app/storage tells where (models_on, loras_on) and the drives
+  // they can go to (drives). Models and LoRAs can be on different drives. An older app has no loras_on: the page
+  // then shows one line and no choice. POST /ps5sd/v1/app/storage/move {"to": "ext1", "what": ["loras"]} starts a
+  // move (202). what is optional (models, loras, or both), GET follows it (its what says what moves) and DELETE
+  // asks it to stop. The app unloads the model, copies each file and checks its size, switches the
   // folders, deletes the old copies and loads the model again. A failure or a cancel before the switch leaves
   // everything where it was. An older app answers 404 and every part of this stays hidden.
   // bytes a second through ftpsrv, by the kind of drive they go to, only for the time in the question
@@ -18,6 +20,8 @@
     cancelling: false,
     busy: false      // the POST is on its way
   };
+  var mvPick = {};   // per drive id: which kinds are ticked, { models: true, loras: true }; kept across redraws
+  var mvAsk = null;  // the kinds the open dialog is about
 
   function moveRunning(d) { return !!d && (d.state === 'preparing' || d.state === 'copying' || d.state === 'deleting'); }
 
@@ -51,9 +55,56 @@
     return h + (h === 1 ? ' hour ' : ' hours ') + (m % 60) + ' minutes';
   }
 
-  function movedBytes() {
-    var u = stor.ok && stor.data ? stor.data.used || {} : {};
-    return (Number(u.models) || 0) + (Number(u.loras) || 0);
+  // 'the models', 'the LoRAs' or 'the models and LoRAs' for a list of kinds
+  function whatPhrase(what) {
+    var m = what.indexOf('models') >= 0, l = what.indexOf('loras') >= 0;
+    return m && l ? 'the models and LoRAs' : l ? 'the LoRAs' : 'the models';
+  }
+
+  function capFirst(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+  // The kinds a move state moves. An older app has no what: both.
+  function moveWhat(m) {
+    var w = m && m.what && m.what.length ? m.what : null, out = [];
+    if (w) {
+      if (w.indexOf('models') >= 0) out.push('models');
+      if (w.indexOf('loras') >= 0) out.push('loras');
+    }
+    return out.length ? out : ['models', 'loras'];
+  }
+
+  // Where this kind is: { drive, path, there }. An older app has one place for both.
+  function kindOn(d, kind) { return kind === 'loras' && d.loras_on ? d.loras_on : d.models_on; }
+
+  // The kinds that are not on this drive yet.
+  function moveKinds(d, id) {
+    var out = [];
+    if (kindOn(d, 'models').drive !== id) out.push('models');
+    if (kindOn(d, 'loras').drive !== id) out.push('loras');
+    return out;
+  }
+
+  // The ticked ones of those (all of them when the drive has no choice, or nothing was ticked yet).
+  function chosenFor(d, id) {
+    var ks = moveKinds(d, id), pick = mvPick[id] || {}, out = [];
+    for (var i = 0; i < ks.length; i++) if (!d.loras_on || pick[ks[i]] !== false) out.push(ks[i]);
+    return out;
+  }
+
+  function kindGone(d, kind) { return kindOn(d, kind).there === false; }
+
+  // The kinds of this list whose drive is not there, and the others.
+  function splitGone(d, kinds, gone) {
+    var out = [];
+    for (var i = 0; i < kinds.length; i++) if (kindGone(d, kinds[i]) === gone) out.push(kinds[i]);
+    return out;
+  }
+
+  function movedBytes(kinds) {
+    var u = stor.ok && stor.data ? stor.data.used || {} : {}, n = 0;
+    kinds = kinds || ['models', 'loras'];
+    for (var i = 0; i < kinds.length; i++) n += Number(u[kinds[i]]) || 0;
+    return n;
   }
 
   // ---- the state of the move
@@ -87,7 +138,7 @@
     } else {
       mv.cancelling = false;
       if (wasRun) {
-        toast(data.state === 'done' ? 'The models and LoRAs are on ' + driveName(data.to) + '.' + (data.warning ? ' ' + data.warning : '')
+        toast(data.state === 'done' ? capFirst(whatPhrase(moveWhat(data))) + ' are on ' + driveName(data.to) + '.' + (data.warning ? ' ' + data.warning : '')
           : data.state === 'cancelled' ? 'The move was cancelled. Everything is where it was.'
           : 'The move failed' + (data.error ? ': ' + data.error : '.'), data.state === 'done' ? 6000 : 9000);
         loadStorage(null);   // the folders and the free space are new
@@ -100,15 +151,37 @@
   }
 
   // ---- start and stop
+  // The text for a drive that is not there: nothing is copied of these kinds.
+  function goneBody(d, kinds, id, all) {
+    var drives = [], out = [];
+    for (var i = 0; i < kinds.length; i++) {
+      var dr = kindOn(d, kinds[i]).drive;
+      if (drives.indexOf(dr) < 0) drives.push(dr);
+    }
+    for (var j = 0; j < drives.length; j++) {
+      var ks = [];
+      for (var k = 0; k < kinds.length; k++) if (kindOn(d, kinds[k]).drive === drives[j]) ks.push(kinds[k]);
+      var ph = whatPhrase(ks);
+      out.push('The drive ' + drives[j] + ' is not there, so nothing is copied' + (all ? '' : ' of ' + ph) + '. From now on the app uses ' +
+        (ks.length > 1 ? 'the folders PS5SD/models and PS5SD/loras' : 'the folder PS5SD/' + ks[0]) + ' on ' + driveName(id) + '. ' +
+        capFirst(ph) + ' on ' + drives[j] + ' stay on it: plug it in later and move to it again to use them.');
+    }
+    return out.join('\n');
+  }
+
   function askMove(id) {
-    var d = stor.data, u = d.used || {}, need = movedBytes(), free = storDrive(id) ? storDrive(id).free : null;
+    var d = stor.data, u = d.used || {}, free = storDrive(id) ? storDrive(id).free : null;
+    var chosen = chosenFor(d, id);
+    if (!chosen.length) return;
+    var gone = splitGone(d, chosen, true), here = splitGone(d, chosen, false), all = !here.length;
+    mvAsk = chosen;
     dlgFor = { move: id };
     dlgFrom = document.activeElement;
-    var gone = d.models_on.there === false;
-    text($('dlg-title'), (gone ? 'Use ' : 'Move the models and LoRAs to ') + driveName(id) + '?');
-    if (gone) {
-      text($('dlg-body'), 'The drive ' + d.models_on.drive + ' is not there, so nothing is copied. From now on the app uses the folders PS5SD/models ' +
-        'and PS5SD/loras on ' + driveName(id) + '. The models on ' + d.models_on.drive + ' stay on it: plug it in later and move to it again to use them.');
+    text($('dlg-title'), (all ? 'Use ' + driveName(id) : 'Move ' + whatPhrase(chosen) + ' to ' + driveName(id)) + '?');
+    var lines = [];
+    if (gone.length) lines.push(goneBody(d, gone, id, all));
+    if (all) {
+      text($('dlg-body'), lines.join('\n'));
       $('dlg-body').style.whiteSpace = 'pre-line';
       $('dlg-ok').className = 'on';
       $('dlg-ok').disabled = false;
@@ -118,7 +191,19 @@
       $('dlg-cancel').focus();
       return;
     }
-    var lines = ['Moves ' + bytes(need) + ' (' + bytes(u.models) + ' of models, ' + bytes(u.loras) + ' of LoRAs) from ' + driveName(d.models_on.drive) + '.'];
+    var need = movedBytes(here), srcs = [], from = [];
+    for (var i = 0; i < here.length; i++) {
+      var dr = kindOn(d, here[i]).drive;
+      if (srcs.indexOf(dr) < 0) srcs.push(dr);
+    }
+    if (srcs.length === 1 && here.length === 2) {
+      from.push(bytes(need) + ' (' + bytes(u.models) + ' of models, ' + bytes(u.loras) + ' of LoRAs) from ' + driveName(srcs[0]));
+    } else {
+      for (var k = 0; k < here.length; k++) {
+        from.push(bytes(u[here[k]]) + ' of ' + (here[k] === 'loras' ? 'LoRAs' : 'models') + ' from ' + driveName(kindOn(d, here[k]).drive));
+      }
+    }
+    lines.push('Moves ' + from.join(', ') + '.');
     if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
     var to = storDrive(id), rate = to ? MOVE_RATE[to.kind] : 0;
     lines.push(rate ? 'This takes about ' + spanText(need / rate) + ' (about ' + Math.round(rate / 1e6) + ' MB/s).'
@@ -136,14 +221,17 @@
   }
 
   function startMove(id) {
+    var d = stor.data, what = mvAsk || ['models', 'loras'], body = { to: id };
+    if (d && d.loras_on) body.what = what.slice();
     $('dlg-ok').disabled = true;
     $('dlg-cancel').disabled = true;
     text($('dlg-ok'), 'Starting…');
-    req('POST', APP + '/storage/move', { to: id }, function (code, data) {
+    req('POST', APP + '/storage/move', body, function (code, data) {
       closeDlg();
       if (code === 202 || code === 200) {
+        delete mvPick[id];   // the next move starts with both ticked again
         mv.mine = true;
-        toast('Moving the models and LoRAs to ' + driveShort(id) + '. No images can be made until it is done.', 6000);
+        toast('Moving ' + whatPhrase(what) + ' to ' + driveShort(id) + '. No images can be made until it is done.', 6000);
         setMove(data);
         return;
       }
@@ -172,42 +260,81 @@
     return t > 0 ? Math.max(0, Math.min(100, Math.round((Number(m.bytes_done) || 0) * 100 / t))) : 0;
   }
 
+  // The text of the warning in a drive's row, or ''. Only a warning: files that are on the drive already (an
+  // earlier move that stopped) need no room, and the app checks what is left to copy.
+  function fitWarning(d, u, chosen) {
+    var here = splitGone(d, chosen, false);
+    if (!here.length || typeof u.free !== 'number') return '';
+    var need = movedBytes(here);
+    if (u.free >= need + MOVE_ROOM) return '';
+    return 'This may not fit: ' + (here.length === 2 ? 'all of them need ' : whatPhrase(here) + ' need ') + bytes(need + MOVE_ROOM) +
+      ' (the files and 1 GB more), ' + bytes(u.free) + ' are free. Files that are there already from a move that stopped are not copied again.';
+  }
+
+  function drawWhere(id, label, o) {
+    text($(id), label + (label ? 'on ' : 'On ') + driveName(o.drive) + ' (' + o.path + ')');
+    $(id).className = 'stline' + (o.there === false ? ' low' : '');
+  }
+
+  // A row for a drive: the checkboxes for the kinds that are not on it, and the button.
+  function moveRow(d, u, run) {
+    var row = el('div', 'usbdrive'), head = el('div', 'usbhead'), nm = driveName(u.id), newer = !!d.loras_on;
+    head.appendChild(el('span', '', capFirst(nm)));
+    head.appendChild(el('span', '', typeof u.free === 'number' ? bytes(u.free) + ' free' : ''));
+    row.appendChild(head);
+    var b = actionButton('', function () { askMove(u.id); }), warn = el('div', 'cpline bad', '');
+    function upd() {
+      var chosen = chosenFor(d, u.id), why = fitWarning(d, u, chosen);
+      var all = chosen.length > 0 && !splitGone(d, chosen, false).length;
+      text(b, all ? 'Use this drive instead' : newer ? 'Move here' : 'Move models and LoRAs here');
+      b.disabled = run || !chosen.length;
+      text(warn, why);
+      warn.style.display = why ? '' : 'none';
+    }
+    if (newer) {
+      var ks = moveKinds(d, u.id), pick = mvPick[u.id] || (mvPick[u.id] = { models: true, loras: true });
+      for (var i = 0; i < ks.length; i++) {
+        (function (kind) {
+          var lab = el('label', 'opt'), cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = pick[kind] !== false;
+          cb.onchange = function () { pick[kind] = cb.checked; upd(); };
+          lab.appendChild(cb);
+          lab.appendChild(el('span', '', (kind === 'loras' ? 'LoRAs' : 'Models') + ' (' + bytes(movedBytes([kind])) + ')'));
+          row.appendChild(lab);
+        })(ks[i]);
+      }
+    }
+    row.appendChild(b);
+    row.appendChild(warn);
+    upd();
+    return row;
+  }
+
   // Where they are, and a row for each other drive.
   function drawMoveParts() {
     var d = stor.ok ? stor.data : null, on = moveOn();
     show('st-models', on);
     if (!on) { drawMoveBanner(); return; }
-    var mo = d.models_on, run = moveRunning(mv.data), need = movedBytes(), box = $('st-drives'), list = d.drives || [], shown = 0;
-    text($('st-where'), 'On ' + driveName(mo.drive) + ' (' + mo.path + ')');
-    $('st-where').className = 'stline' + (mo.there === false ? ' low' : '');
-    show('st-gone', mo.there === false);
-    if (mo.there === false) {
-      text($('st-gone'), 'The drive with the models and LoRAs (' + mo.drive + ') is not there. Plug it in (or check the extended storage) and press Refresh. The models stay hidden until then. To give that drive up, move them to another one below: nothing is copied then, and the app uses that drive\'s folders.');
+    var mo = d.models_on, lo = kindOn(d, 'loras'), run = moveRunning(mv.data), box = $('st-drives'), list = d.drives || [], shown = 0;
+    var split = !!d.loras_on && lo.drive !== mo.drive;
+    drawWhere('st-where', split ? 'Models: ' : '', mo);
+    show('st-where2', split);
+    if (split) drawWhere('st-where2', 'LoRAs: ', lo);
+    var gk = splitGone(d, ['models', 'loras'], true);
+    show('st-gone', gk.length > 0);
+    if (gk.length) {
+      var ds = [];
+      for (var g = 0; g < gk.length; g++) if (ds.indexOf(kindOn(d, gk[g]).drive) < 0) ds.push(kindOn(d, gk[g]).drive);
+      var ph = whatPhrase(gk);
+      text($('st-gone'), 'The drive with ' + ph + ' (' + ds.join(' and ') + ') is not there. Plug it in (or check the extended storage) and press Refresh. ' +
+        capFirst(ph) + ' stay hidden until then. To give that drive up, move them to another one below: nothing is copied then, and the app uses that drive\'s folders.');
     }
     clear(box);
     for (var i = 0; i < list.length; i++) {
-      if (list[i].id === mo.drive) continue;
-      (function (u) {
-        var row = el('div', 'usbdrive');
-        var head = el('div', 'usbhead');
-        var nm = driveName(u.id);
-        head.appendChild(el('span', '', nm.charAt(0).toUpperCase() + nm.slice(1)));
-        head.appendChild(el('span', '', typeof u.free === 'number' ? bytes(u.free) + ' free' : ''));
-        row.appendChild(head);
-        var b = actionButton(mo.there === false ? 'Use this drive instead' : 'Move models and LoRAs here', function () { askMove(u.id); });
-        // only a warning: files that are on the drive already (an earlier move that stopped) need no room,
-        // and the app checks what is left to copy
-        var why = '';
-        if (mo.there !== false && typeof u.free === 'number' && u.free < need + MOVE_ROOM) {
-          why = 'This may not fit: all of them need ' + bytes(need + MOVE_ROOM) + ' (the files and 1 GB more), ' + bytes(u.free) +
-            ' are free. Files that are there already from a move that stopped are not copied again.';
-        }
-        b.disabled = run;
-        row.appendChild(b);
-        if (why) row.appendChild(el('div', 'cpline bad', why));
-        box.appendChild(row);
-        shown++;
-      })(list[i]);
+      if (!moveKinds(d, list[i].id).length) continue;
+      box.appendChild(moveRow(d, list[i], run));
+      shown++;
     }
     if (!shown) box.appendChild(el('p', 'hint', 'No other drive is there. Plug in a USB drive, or add extended storage, then press Refresh.'));
     drawMoveBox();
@@ -223,7 +350,7 @@
     if (run) {
       var head = el('div', 'usbhead');
       head.appendChild(el('span', '', m.state === 'preparing' ? 'Getting ready to move to ' + to + '…'
-        : m.state === 'deleting' ? 'Deleting the old copies on ' + driveName(m.from) + '…'
+        : m.state === 'deleting' ? 'Deleting the old copies…'
         : 'Moving to ' + to + ': ' + moveSummary(m)));
       box.appendChild(head);
       var bar = el('div', 'bar' + (m.state === 'copying' ? '' : ' ind'));
@@ -267,7 +394,7 @@
     show('mvbanner', on);
     if (!on) return;
     var t = Number(m.bytes_total) || 0, d = Number(m.bytes_done) || 0;
-    text($('mvbtext'), 'Models are being moved to ' + driveShort(m.to) + (m.state === 'copying' ? ': ' + bytes(d) + ' of ' + bytes(t)
+    text($('mvbtext'), capFirst(whatPhrase(moveWhat(m))) + ' are being moved to ' + driveShort(m.to) + (m.state === 'copying' ? ': ' + bytes(d) + ' of ' + bytes(t)
       : m.state === 'deleting' ? ': deleting the old copies' : ': getting ready'));
     $('mvbfill').style.width = (m.state === 'copying' ? movePct(m) : m.state === 'deleting' ? 100 : 0) + '%';
   }

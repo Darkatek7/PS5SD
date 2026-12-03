@@ -18,9 +18,11 @@
 // /mnt/ext0 and /mnt/ext1, or a USB drive). /data/PS5SD/storage.txt names it
 // (read_models_drive), and the same answer has
 //    "models_on": {"drive": "ext1", "path": "/mnt/ext1/PS5SD", "there": true},
+//    "loras_on": {"drive": "usb1", "path": "/mnt/usb1/PS5SD", "there": true},
 //    "drives": [{"id": "console", "kind": "console", "path": "/data", "free": n}, ...]
 // kind is "console", "extended" or "usb". there is false when that drive is
-// not mounted. model_move.hpp moves the files.
+// not mounted. The LoRAs can be on another drive than the models: storage.txt's
+// second line names it (read_storage_drives). model_move.hpp moves the files.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -206,6 +208,66 @@ inline bool write_models_drive(const std::string & file, const std::string & id)
     return true;
 }
 
+// Where the models and the LoRAs are, each a drive id.
+struct StorageDrives {
+    std::string models = "console", loras = "console";
+};
+
+// storage.txt: the first line is the models' drive, the second the LoRAs'. A
+// file with one line (as 1.9.0 to 1.11.0 wrote it) puts both on that drive,
+// and so does a second line that holds no drive id.
+inline StorageDrives read_storage_drives(const std::string & file) {
+    StorageDrives out;
+    out.models = read_models_drive(file);
+    out.loras  = out.models;
+    std::ifstream in(file, std::ios::binary);
+    std::string   line;
+    if (in && std::getline(in, line) && std::getline(in, line)) {
+        const size_t a = line.find_first_not_of(" \t\r\n");
+        const size_t b = line.find_last_not_of(" \t\r\n");
+        line           = a == std::string::npos ? std::string() : line.substr(a, b - a + 1);
+        if (storage_drive_ok(line)) {
+            out.loras = line;
+        }
+    }
+    return out;
+}
+
+// Writes both whole or not at all, as write_models_drive: one line while both
+// are on the same drive (an older build reads that as it always did), two when
+// they differ (an older build then looks for the LoRAs on the models' drive).
+// False for an id that is not a drive, or a write that fails.
+inline bool write_storage_drives(const std::string & file, const StorageDrives & drives) {
+    if (!storage_drive_ok(drives.models) || !storage_drive_ok(drives.loras)) {
+        return false;
+    }
+    if (drives.models == drives.loras) {
+        return write_models_drive(file, drives.models);
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path  parent = fs::path(file).parent_path();
+    if (!parent.empty()) {
+        fs::create_directories(parent, ec);
+    }
+    const std::string tmp = file + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << drives.models << "\n" << drives.loras << "\n";
+        out.flush();
+        if (!out) {
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, file, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
 // The bytes of the regular files under dir (all folders below it, hidden ones
 // too: the gallery's thumbnails count). 0 for a folder that is not there.
 inline uint64_t dir_bytes(const std::string & dir) {
@@ -265,6 +327,8 @@ struct StorageInfo {
     std::vector<StorageDrive> drives;
     std::string               models_drive = "console", models_path = "/data/PS5SD";
     bool                      models_there = true;  // the drive is mounted
+    std::string               loras_drive = "console", loras_path = "/data/PS5SD";
+    bool                      loras_there = true;
 };
 
 inline std::string storage_json(const StorageInfo & s) {
@@ -282,6 +346,7 @@ inline std::string storage_json(const StorageInfo & s) {
         { "used", { { "models", s.models }, { "loras", s.loras }, { "gallery", s.gallery }, { "upscalers", s.upscalers } } },
         { "usb", usb },
         { "models_on", { { "drive", s.models_drive }, { "path", s.models_path }, { "there", s.models_there } } },
+        { "loras_on", { { "drive", s.loras_drive }, { "path", s.loras_path }, { "there", s.loras_there } } },
         { "drives", drives }
     };
     return out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
