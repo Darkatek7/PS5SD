@@ -359,6 +359,11 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   ftpsrv (`FtpMoveSink`: 8 MiB `pread()`s, one `STOR` of `<name>.part`, `RNFR`/`RNTO`) and checks its size,
   then writes `storage.txt` and switches the folders, deletes the old copies, and loads the model again.
   The title's own writes slow to about 2 MB/s after 1.5 GB on extended storage too (docs/CONSOLE.md).
+  The same mover makes a backup (`POST storage/copy`, `plan_copy`) and loads one back (`POST
+  storage/restore`, `plan_restore`): `MoveRoots.mode` is `copy` or `restore`, and then there is no standby,
+  no commit and no delete. A load back skips every file that is there, whatever its size. `to_ids` and
+  `to_paths` give each folder its own drive, so presets go to the console while the models go to the M.2.
+  `GET storage` says in each drive's `has` which of its folders hold a file (`kinds_with_files`).
 - Copies on a USB drive (`usb_copy.hpp`, `POST` and `GET /ps5sd/v1/app/gallery/copy`, the setting
   `usb_copy`): one thread copies gallery files and their parameters to `/mnt/<drive>/PS5SD/`, through
   ftpsrv as the downloader writes (`FtpSink`, with `MKD` for the folders), skipping a file that is there

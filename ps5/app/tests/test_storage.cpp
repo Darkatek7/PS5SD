@@ -107,6 +107,22 @@ void test_sizes_and_json() {
               j["usb"][0]["free"] == 50 && j["usb"][1]["free"].is_null(),
           "usb; a free space not known is null");
     check(nlohmann::json::parse(storage_json(StorageInfo{}))["console"]["free"].is_null(), "console free not known: null");
+    check(j["used"]["presets"] == 0, "used: presets");
+    s.presets = 48000;
+    check(nlohmann::json::parse(storage_json(s))["used"]["presets"] == 48000, "used: the presets' bytes");
+
+    // which kinds a drive's PS5SD folder holds (a copy to load back)
+    const fs::path root = dir / "PS5SD";
+    check(!folder_has_files((root / "models").string()) && kinds_with_files(root.string()).empty(), "no folder: none");
+    fs::create_directories(root / "models" / "diffusion_models" / "deeper");
+    write(root / "models" / "vae" / "v.safetensors.part", "half");
+    check(!folder_has_files((root / "models").string()), "empty folders and a .part are no file");
+    write(root / "loras" / "sub" / "l.safetensors", "l");
+    write(root / "presets" / ".hidden.txt", "p");
+    check(kinds_with_files(root.string()) == std::vector<std::string>({ "loras", "presets" }), "a file below, a hidden one");
+    write(root / "models" / "diffusion_models" / "deeper" / "a.gguf", "a");
+    check(kinds_with_files(root.string()) == std::vector<std::string>({ "models", "loras", "presets" }), "all three");
+    check(kinds_with_files("").empty(), "no root: none");
     fs::remove_all(dir);
 }
 
@@ -299,8 +315,11 @@ void test_model_drives() {
     s.models_there = false;
     s.drives.push_back({ "console", "console", "/data", 7 });
     s.drives.push_back({ "ext1", "extended", "/mnt/ext1", -1 });
-    s.drives.push_back({ "usb0", "usb", "/mnt/usb0", 0 });
+    s.drives.push_back({ "usb0", "usb", "/mnt/usb0", 0, { "loras", "presets" } });
     j = nlohmann::json::parse(storage_json(s));
+    check(j["drives"][0]["has"].is_array() && j["drives"][0]["has"].empty() &&
+              j["drives"][2]["has"] == nlohmann::json::array({ "loras", "presets" }),
+          "drives: has");
     check(j["models_on"] == nlohmann::json({ { "drive", "ext1" }, { "path", "/mnt/ext1/PS5SD" }, { "there", false } }),
           "models_on");
     check(j["loras_on"] == nlohmann::json({ { "drive", "console" }, { "path", "/data/PS5SD" }, { "there", true } }),

@@ -19,10 +19,14 @@
 // (read_models_drive), and the same answer has
 //    "models_on": {"drive": "ext1", "path": "/mnt/ext1/PS5SD", "there": true},
 //    "loras_on": {"drive": "usb1", "path": "/mnt/usb1/PS5SD", "there": true},
-//    "drives": [{"id": "console", "kind": "console", "path": "/data", "free": n}, ...]
+//    "drives": [{"id": "console", "kind": "console", "path": "/data", "free": n,
+//                "has": ["models", "loras", "presets"]}, ...]
 // kind is "console", "extended" or "usb". there is false when that drive is
 // not mounted. The LoRAs can be on another drive than the models: storage.txt's
-// second line names it (read_storage_drives). model_move.hpp moves the files.
+// second line names it (read_storage_drives). model_move.hpp moves the files,
+// copies them to a drive (a backup) and loads such a copy back. has names the
+// kinds whose folder PS5SD/<kind> on that drive holds a file (folder_has_files):
+// the live folders, or a copy. used has "presets" too.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -146,20 +150,21 @@ struct StorageDrive {
     std::string kind;  // "console", "extended" or "usb"
     std::string path;
     int64_t     free_bytes = -1;  // -1: not known
+    std::vector<std::string> has;  // the kinds with a file in PS5SD/<kind> on it: "models", "loras", "presets"
 };
 
 // The drives that can be chosen: the console first (its path is console), then
 // ext0, ext1 and usb0 to usb7 as far as they are mounted. Without free space.
 inline std::vector<StorageDrive> storage_drives(const std::string & mnt, const std::string & console = "/data") {
     std::vector<StorageDrive> out;
-    out.push_back({ "console", "console", console, -1 });
+    out.push_back({ "console", "console", console, -1, {} });
     for (const char * id : { "ext0", "ext1" }) {
         if (drive_there(mnt, id)) {
-            out.push_back({ id, "extended", mnt + "/" + id, -1 });
+            out.push_back({ id, "extended", mnt + "/" + id, -1, {} });
         }
     }
     for (const UsbDrive & u : usb_drives(mnt)) {
-        out.push_back({ u.id, "usb", u.path, -1 });
+        out.push_back({ u.id, "usb", u.path, -1, {} });
     }
     return out;
 }
@@ -288,6 +293,39 @@ inline uint64_t dir_bytes(const std::string & dir) {
     return sum;
 }
 
+// Is there a regular file under dir (in it or a folder below it)? A ".part"
+// (a download or a copy that did not end) does not count, nor do empty folders.
+// Stops at the first one, so a full folder costs little.
+inline bool folder_has_files(const std::string & dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+    while (!ec && it != end) {
+        std::error_code   e2;
+        const std::string name = it->path().filename().string();
+        if (it->is_regular_file(e2) && !e2 &&
+            !(name.size() > 5 && name.compare(name.size() - 5, 5, ".part") == 0)) {
+            return true;
+        }
+        it.increment(ec);
+    }
+    return false;
+}
+
+// The kinds that have a file in <root>/<kind>: "models", "loras", "presets".
+inline std::vector<std::string> kinds_with_files(const std::string & root) {
+    std::vector<std::string> out;
+    if (root.empty()) {
+        return out;
+    }
+    for (const char * kind : { "models", "loras", "presets" }) {
+        if (folder_has_files(root + "/" + kind)) {
+            out.push_back(kind);
+        }
+    }
+    return out;
+}
+
 // Remembers a value for a while (the folder sizes: walking the gallery takes
 // time). now is a parameter so a test can move the clock.
 class SizeCache {
@@ -321,7 +359,7 @@ class SizeCache {
 struct StorageInfo {
     std::string console_path = "/data";
     int64_t     console_free = -1;  // -1: not known
-    uint64_t    models = 0, loras = 0, gallery = 0, upscalers = 0;
+    uint64_t    models = 0, loras = 0, gallery = 0, upscalers = 0, presets = 0;
     std::vector<UsbDrive> usb;
     // Where the models and the LoRAs are (storage.txt) and the drives to choose from.
     std::vector<StorageDrive> drives;
@@ -339,11 +377,20 @@ inline std::string storage_json(const StorageInfo & s) {
     }
     nlohmann::json drives = nlohmann::json::array();
     for (const StorageDrive & d : s.drives) {
-        drives.push_back({ { "id", d.id }, { "kind", d.kind }, { "path", d.path }, { "free", free_of(d.free_bytes) } });
+        drives.push_back({ { "id", d.id },
+                           { "kind", d.kind },
+                           { "path", d.path },
+                           { "free", free_of(d.free_bytes) },
+                           { "has", d.has } });
     }
     const nlohmann::json out = {
         { "console", { { "path", s.console_path }, { "free", free_of(s.console_free) } } },
-        { "used", { { "models", s.models }, { "loras", s.loras }, { "gallery", s.gallery }, { "upscalers", s.upscalers } } },
+        { "used",
+          { { "models", s.models },
+            { "loras", s.loras },
+            { "gallery", s.gallery },
+            { "upscalers", s.upscalers },
+            { "presets", s.presets } } },
         { "usb", usb },
         { "models_on", { { "drive", s.models_drive }, { "path", s.models_path }, { "there", s.models_there } } },
         { "loras_on", { { "drive", s.loras_drive }, { "path", s.loras_path }, { "there", s.loras_there } } },

@@ -21,6 +21,14 @@
 // pread in 8 MiB blocks: std::ifstream splits large reads and reads about
 // 100 MB/s on the console, pread 1.6 GB/s.
 //
+// The same worker makes a copy (GitHub issue 30: a backup in case the console
+// is wiped) and loads such a copy back (plan_copy, plan_restore; MoveRoots.mode).
+// A copy goes into the folders a move would use (<drive>/PS5SD/models, /loras,
+// /presets) and leaves the sources as they are: no standby, no commit, nothing
+// deleted. A load back copies <drive>/PS5SD/<kind> into the folder where that
+// kind is now and never overwrites a file that is there. Neither takes a ".part"
+// (a download or a copy that did not end).
+//
 // One worker thread does it all, so no HTTP thread waits for a drive.
 //
 // Header only (build-app.sh compiles each .cpp by name). Needs ftp_writer.cpp
@@ -322,9 +330,11 @@ class FtpMoveSink : public MoveSink {
 };
 
 struct MoveState {
-    std::string state = "idle";  // idle, preparing, copying, deleting, done, failed, cancelled
-    std::string from, to;        // drive ids; from is where the first kind of what was
-    std::vector<std::string> what;  // the kinds that move: "models", "loras"
+    std::string state = "idle";  // idle, preparing, copying, deleting (a move only), done, failed, cancelled
+    std::string mode  = "move";  // move, copy (a backup on another drive) or restore (a copy loaded back)
+    std::string from, to;        // drive ids; from is where the first kind of what was (restore: the drive
+                                 // loaded from), to where it goes (restore: where the first kind goes)
+    std::vector<std::string> what;  // the kinds: "models", "loras", "presets" (not in a move)
     std::string file;            // the one being copied, from its root: "models/diffusion_models/x.gguf"
     std::string error, warning;
     uint64_t    files_total = 0, files_done = 0, skipped = 0;
@@ -335,6 +345,7 @@ struct MoveState {
 // GET models/move (the caller's route).
 inline std::string move_state_json(const MoveState & s) {
     const nlohmann::json j = { { "state", s.state },
+                               { "mode", s.mode },
                                { "from", s.from },
                                { "to", s.to },
                                { "what", s.what },
@@ -365,12 +376,23 @@ struct MoveHooks {
     std::function<void(const MoveState &)> on_state;
 };
 
-// from[i] moves to to[i], and what[i] names its kind ("models", "loras").
-// to_drive_path is what free_space is asked about ("/data", "/mnt/ext1").
+// from[i] goes to to[i], and what[i] names its kind ("models", "loras",
+// "presets"). to_drive_path is what free_space is asked about ("/data",
+// "/mnt/ext1"); to_ids and to_paths, when set, name the drive of each to[i] and
+// its path (a load back may go to two drives). mode: "move" (the commit switches
+// the folders, then the sources go), "copy" (a backup: the sources stay, no
+// commit) or "restore" (a copy loaded back: the sources stay, a file that is
+// there is never overwritten, no commit).
 struct MoveRoots {
     std::vector<std::string> from, to, what;
     std::string              to_drive_path;
+    std::vector<std::string> to_ids, to_paths;
+    std::string              mode = "move";
 };
+
+inline bool move_mode_ok(const std::string & mode) {
+    return mode == "move" || mode == "copy" || mode == "restore";
+}
 
 // What a request for a move comes to.
 struct MovePlan {
@@ -380,11 +402,60 @@ struct MovePlan {
     MoveRoots                roots;
 };
 
-// "the models", "the LoRAs" or "the models and LoRAs" (an empty list: both).
+// "the models", "the LoRAs", "the models and LoRAs", "the LoRAs and presets",
+// "the models, LoRAs and presets" (an empty list: the models and LoRAs).
 inline std::string move_what_text(const std::vector<std::string> & what) {
-    const bool models = what.empty() || std::find(what.begin(), what.end(), "models") != what.end();
-    const bool loras  = what.empty() || std::find(what.begin(), what.end(), "loras") != what.end();
-    return models && loras ? "the models and LoRAs" : loras ? "the LoRAs" : "the models";
+    auto       has     = [&](const char * kind) { return std::find(what.begin(), what.end(), kind) != what.end(); };
+    const bool presets = has("presets");
+    const bool models = what.empty() || has("models"), loras = what.empty() || has("loras");
+    std::vector<std::string> names;
+    if (models || (!loras && !presets)) {
+        names.push_back("models");
+    }
+    if (loras) {
+        names.push_back("LoRAs");
+    }
+    if (presets) {
+        names.push_back("presets");
+    }
+    std::string out = "the " + names[0];
+    for (size_t i = 1; i < names.size(); i++) {
+        out += (i + 1 == names.size() ? " and " : ", ") + names[i];
+    }
+    return out;
+}
+
+// The kinds of asked, in the order models, loras, presets, each once; an empty
+// asked: all of them. presets only where with_presets. False with error for one
+// that is none.
+inline bool mm_kinds(const std::vector<std::string> & asked, bool with_presets, std::vector<std::string> & out,
+                     std::string & error) {
+    out.clear();
+    const std::vector<std::string> all = with_presets ? std::vector<std::string>{ "models", "loras", "presets" }
+                                                      : std::vector<std::string>{ "models", "loras" };
+    for (const std::string & kind : asked) {
+        if (std::find(all.begin(), all.end(), kind) == all.end()) {
+            error = "what names \"" + kind + "\"; it is a list of " +
+                    (with_presets ? "\"models\", \"loras\" and \"presets\"" : "\"models\" and \"loras\"");
+            return false;
+        }
+    }
+    for (const std::string & kind : all) {
+        if (asked.empty() || std::find(asked.begin(), asked.end(), kind) != asked.end()) {
+            out.push_back(kind);
+        }
+    }
+    return true;
+}
+
+// The drive a kind is on: storage.txt's for the models and the LoRAs, the console for the presets.
+inline std::string mm_kind_drive(const StorageDrives & now, const std::string & kind) {
+    return kind == "models" ? now.models : kind == "loras" ? now.loras : std::string("console");
+}
+
+// What free_space is asked about for a drive: "/data", "/mnt/ext1".
+inline std::string mm_drive_path(const std::string & id, const std::string & mnt, const std::string & console) {
+    return id == "console" ? console : mnt + "/" + id;
 }
 
 // The move of the kinds in asked (empty: both) from where they are (now) to
@@ -399,21 +470,12 @@ inline bool plan_move(const std::string & to, const std::vector<std::string> & a
         error = "no such drive: " + to + "; it is console, ext0, ext1 or usb0 to usb7";
         return false;
     }
-    bool models = asked.empty(), loras = asked.empty();
-    for (const std::string & kind : asked) {
-        if (kind == "models") {
-            models = true;
-        } else if (kind == "loras") {
-            loras = true;
-        } else {
-            error = "what names \"" + kind + "\"; it is a list of \"models\" and \"loras\"";
-            return false;
-        }
+    std::vector<std::string> wanted;
+    if (!mm_kinds(asked, false, wanted, error)) {
+        return false;
     }
-    const std::vector<std::string> wanted = models && loras ? std::vector<std::string>{ "models", "loras" }
-                                            : models        ? std::vector<std::string>{ "models" }
-                                                            : std::vector<std::string>{ "loras" };
-    plan.after = now;
+    const std::string to_path = mm_drive_path(to, mnt, console);
+    plan.after                = now;
     for (const std::string & kind : wanted) {
         const std::string & from = kind == "models" ? now.models : now.loras;
         if (from == to) {
@@ -426,13 +488,111 @@ inline bool plan_move(const std::string & to, const std::vector<std::string> & a
         plan.roots.what.push_back(kind);
         plan.roots.from.push_back(drive_root(from, mnt, console) + "/" + kind);
         plan.roots.to.push_back(drive_root(to, mnt, console) + "/" + kind);
+        plan.roots.to_ids.push_back(to);
+        plan.roots.to_paths.push_back(to_path);
         (kind == "models" ? plan.after.models : plan.after.loras) = to;
     }
     if (plan.what.empty()) {
         error = move_what_text(wanted) + " are on " + to + " already";
         return false;
     }
-    plan.roots.to_drive_path = to == "console" ? console : mnt + "/" + to;
+    plan.roots.to_drive_path = to_path;
+    return true;
+}
+
+// A copy (a backup) of the kinds in asked (empty: the models, the LoRAs and the
+// presets) from where they are (now; the presets are on the console) to the
+// drive to, into the folders a move would use. A kind that is on to already is
+// left out. False with error for a kind or a drive that is none, and when
+// nothing is left. plan.after is now: a copy changes no folder.
+inline bool plan_copy(const std::string & to, const std::vector<std::string> & asked, const StorageDrives & now,
+                      MovePlan & plan, std::string & error, const std::string & mnt = "/mnt",
+                      const std::string & console = "/data") {
+    plan = MovePlan{};
+    if (!storage_drive_ok(to)) {
+        error = "no such drive: " + to + "; it is console, ext0, ext1 or usb0 to usb7";
+        return false;
+    }
+    std::vector<std::string> wanted;
+    if (!mm_kinds(asked, true, wanted, error)) {
+        return false;
+    }
+    const std::string to_path = mm_drive_path(to, mnt, console);
+    plan.after                = now;
+    for (const std::string & kind : wanted) {
+        const std::string from = mm_kind_drive(now, kind);
+        if (from == to) {
+            continue;
+        }
+        if (plan.what.empty()) {
+            plan.from = from;
+        }
+        plan.what.push_back(kind);
+        plan.roots.what.push_back(kind);
+        plan.roots.from.push_back(drive_root(from, mnt, console) + "/" + kind);
+        plan.roots.to.push_back(drive_root(to, mnt, console) + "/" + kind);
+        plan.roots.to_ids.push_back(to);
+        plan.roots.to_paths.push_back(to_path);
+    }
+    if (plan.what.empty()) {
+        error = move_what_text(wanted) + " are on " + to + " already";
+        return false;
+    }
+    plan.roots.to_drive_path = to_path;
+    plan.roots.mode          = "copy";
+    return true;
+}
+
+// A copy on the drive from loaded back: <from>/PS5SD/<kind> into the folder
+// where that kind is now (now; the presets: the console). An empty asked: each
+// kind whose folder on from holds a file (folder_has_files). A kind that is on
+// from is left out: that folder is the live one, not a copy. False with error
+// for a kind or a drive that is none, a kind asked for that has no file there,
+// and when nothing is left. plan.from is from; plan.after is now.
+inline bool plan_restore(const std::string & from, const std::vector<std::string> & asked, const StorageDrives & now,
+                         MovePlan & plan, std::string & error, const std::string & mnt = "/mnt",
+                         const std::string & console = "/data") {
+    plan = MovePlan{};
+    if (!storage_drive_ok(from)) {
+        error = "no such drive: " + from + "; it is console, ext0, ext1 or usb0 to usb7";
+        return false;
+    }
+    std::vector<std::string> wanted;
+    if (!mm_kinds(asked, true, wanted, error)) {
+        return false;
+    }
+    std::vector<std::string> live, none;
+    plan.after = now;
+    for (const std::string & kind : wanted) {
+        const std::string to = mm_kind_drive(now, kind);
+        if (to == from) {
+            live.push_back(kind);
+            continue;
+        }
+        const std::string src = drive_root(from, mnt, console) + "/" + kind;
+        if (!folder_has_files(src)) {
+            none.push_back(kind);
+            continue;
+        }
+        plan.what.push_back(kind);
+        plan.roots.what.push_back(kind);
+        plan.roots.from.push_back(src);
+        plan.roots.to.push_back(drive_root(to, mnt, console) + "/" + kind);
+        plan.roots.to_ids.push_back(to);
+        plan.roots.to_paths.push_back(mm_drive_path(to, mnt, console));
+    }
+    if (!asked.empty() && !none.empty()) {
+        error = from + " has no copy of " + move_what_text(none);
+        return false;
+    }
+    if (plan.what.empty()) {
+        error = none.empty() ? move_what_text(live) + " are on " + from + " itself; there is no copy of them to load"
+                             : from + " has no copy of " + move_what_text(none) + " to load";
+        return false;
+    }
+    plan.from                = from;
+    plan.roots.to_drive_path = plan.roots.to_paths[0];
+    plan.roots.mode          = "restore";
     return true;
 }
 
@@ -479,8 +639,14 @@ class ModelMover {
             error = "The models are on that drive already.";
             return false;
         }
+        if (!move_mode_ok(roots.mode)) {
+            error = "There is no job \"" + roots.mode + "\"; it is move, copy or restore.";
+            return false;
+        }
         if (roots.from.empty() || roots.from.size() != roots.to.size() ||
-            (!roots.what.empty() && roots.what.size() != roots.from.size())) {
+            (!roots.what.empty() && roots.what.size() != roots.from.size()) ||
+            (!roots.to_ids.empty() && roots.to_ids.size() != roots.to.size()) ||
+            roots.to_paths.size() != roots.to_ids.size()) {
             error = "The move needs the same number of folders on both sides.";
             return false;
         }
@@ -510,6 +676,7 @@ class ModelMover {
             std::lock_guard<std::mutex> lock(m_);
             state_       = MoveState{};
             state_.state = "preparing";
+            state_.mode  = roots.mode;
             state_.from  = from_id;
             state_.to    = to_id;
             state_.what  = roots.what;
@@ -541,6 +708,12 @@ class ModelMover {
     bool running() const {
         std::lock_guard<std::mutex> lock(m_);
         return running_;
+    }
+
+    // The mode of the job that runs ("move", "copy", "restore"), "" when none runs.
+    std::string running_mode() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return running_ ? state_.mode : std::string();
     }
 
     MoveState state() const {
@@ -610,18 +783,18 @@ class ModelMover {
             running_       = false;
             last           = state_;
         }
-        std::printf("ps5sd: model move %s to %s: %s%s%s\n", from_id.c_str(), to_id.c_str(), last.state.c_str(),
-                    last.error.empty() ? "" : ": ", last.error.c_str());
+        std::printf("ps5sd: model %s %s to %s: %s%s%s\n", roots.mode.c_str(), from_id.c_str(), to_id.c_str(),
+                    last.state.c_str(), last.error.empty() ? "" : ": ", last.error.c_str());
         if (hooks_.on_state) {
             run_guarded("model move: on_state", [&] { hooks_.on_state(last); });
         }
     }
 
     // Every regular file under root, with its folder's names, in the order of
-    // the relative path. False with error when a folder cannot be read; a root
-    // that is not there has no files.
+    // the relative path (without the ".part" ones when no_part). False with error
+    // when a folder cannot be read; a root that is not there has no files.
     static bool list_root(const std::string & root_in, size_t index, std::string label, std::vector<Item> & out,
-                          std::string & error) {
+                          std::string & error, bool no_part = false) {
         namespace fs           = std::filesystem;
         const std::string root = mm_trim_slash(root_in);
         std::error_code   ec;
@@ -638,6 +811,9 @@ class ModelMover {
             Item item;
             item.root = index;
             item.src  = it->path().string();
+            if (no_part && item.src.size() > 5 && item.src.compare(item.src.size() - 5, 5, ".part") == 0) {
+                continue;
+            }
             item.size = it->file_size(e2);
             if (e2) {
                 error = "Cannot read " + item.src + ": " + e2.message();
@@ -667,8 +843,10 @@ class ModelMover {
 
     Result work(const std::string & to_id, const MoveRoots & roots, bool & standby,
                 std::string & error) {
+        // a copy and a load back read the sources and leave them: the model may stay
+        const bool move = roots.mode == "move", restore = roots.mode == "restore";
         emit();
-        if (hooks_.enter_standby) {
+        if (move && hooks_.enter_standby) {
             standby = true;
             std::string e;
             if (!hooks_.enter_standby(e)) {
@@ -689,15 +867,17 @@ class ModelMover {
         // the files, and which of them are on the destination already
         std::vector<Item> items;
         for (size_t i = 0; i < roots.from.size(); i++) {
-            if (!list_root(roots.from[i], i, label_of(roots.from[i], i), items, error)) {
+            if (!list_root(roots.from[i], i, label_of(roots.from[i], i), items, error, !move)) {
                 return Result::Failed;
             }
         }
         uint64_t skipped = 0, bytes_total = 0;
         for (Item & item : items) {
             item.dst = mm_trim_slash(roots.to[item.root]) + "/" + item.rel;
-            uint64_t have = 0;
-            item.skip     = item.size >= skip_min_ && sink->size(item.dst, have) && have == item.size;
+            uint64_t   have  = 0;
+            const bool there = sink->size(item.dst, have);
+            // a load back never overwrites; a move and a copy skip a large file of the same size
+            item.skip = restore ? there : item.size >= skip_min_ && there && have == item.size;
             if (item.skip) {
                 skipped++;
             } else {
@@ -715,13 +895,35 @@ class ModelMover {
         }
         emit();
 
-        // the room on the destination (nothing to copy needs none)
-        uint64_t free_bytes = 0;
-        if (bytes_total > 0 && hooks_.free_space && hooks_.free_space(roots.to_drive_path, free_bytes, e) &&
-            bytes_total + kSpaceMargin > free_bytes) {
-            error = "Not enough space on " + to_id + ": the move needs " + gigabytes_text(bytes_total) + ", " +
-                    gigabytes_text(free_bytes) + " are free.";
-            return Result::Failed;
+        // the room on each destination drive (nothing to copy needs none)
+        const bool                             per_root = roots.to_paths.size() == roots.to.size();
+        std::vector<std::string>               drive_ids, drive_paths;
+        std::vector<uint64_t>                  drive_need;
+        for (const Item & item : items) {
+            if (item.skip) {
+                continue;
+            }
+            const std::string & path = per_root ? roots.to_paths[item.root] : roots.to_drive_path;
+            const std::string & id   = per_root ? roots.to_ids[item.root] : to_id;
+            size_t              at   = 0;
+            while (at < drive_paths.size() && drive_paths[at] != path) {
+                at++;
+            }
+            if (at == drive_paths.size()) {
+                drive_paths.push_back(path);
+                drive_ids.push_back(id);
+                drive_need.push_back(0);
+            }
+            drive_need[at] += item.size;
+        }
+        for (size_t i = 0; i < drive_paths.size() && hooks_.free_space; i++) {
+            uint64_t free_bytes = 0;
+            if (hooks_.free_space(drive_paths[i], free_bytes, e) && drive_need[i] + kSpaceMargin > free_bytes) {
+                error = "Not enough space on " + drive_ids[i] + ": the " +
+                        (move ? "move" : restore ? "load" : "copy") + " needs " + gigabytes_text(drive_need[i]) + ", " +
+                        gigabytes_text(free_bytes) + " are free.";
+                return Result::Failed;
+            }
         }
 
         set_phase("copying");
@@ -738,7 +940,15 @@ class ModelMover {
                 std::lock_guard<std::mutex> lock(m_);
                 state_.file = item.label;
             }
-            if (!item.skip) {
+            uint64_t        now_size = 0;
+            std::error_code ec;
+            if (!item.skip && roots.mode == "copy" && !mm_local_size(item.src, now_size) &&
+                std::filesystem::is_directory(mm_trim_slash(roots.from[item.root]), ec)) {
+                // gone since the listing (a preset deleted meanwhile), its folder still there: a backup
+                // has nothing to take. A folder that is gone (a drive pulled) fails in copy_one.
+                std::lock_guard<std::mutex> lock(m_);
+                state_.bytes_total -= std::min(state_.bytes_total, item.size);
+            } else if (!item.skip) {
                 const Result r = copy_one(*sink, item, roots, error);
                 if (r != Result::Done) {
                     return r;
@@ -748,6 +958,12 @@ class ModelMover {
             state_.files_done++;
         }
         emit();
+        if (!move) {
+            // a copy and a load back are done here: nothing is switched, nothing deleted
+            std::lock_guard<std::mutex> lock(m_);
+            state_.file = "";
+            return Result::Done;
+        }
 
         // the last place to stop: the commit is the point of no return
         if (stop_) {

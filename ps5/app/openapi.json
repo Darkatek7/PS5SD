@@ -6206,6 +6206,10 @@
                         },
                         "upscalers": {
                           "type": "integer"
+                        },
+                        "presets": {
+                          "type": "integer",
+                          "description": "`/data/PS5SD/presets`."
                         }
                       },
                       "additionalProperties": true
@@ -6340,6 +6344,22 @@
                               "null"
                             ],
                             "description": "Bytes free, as ftpsrv tells it (AVBL); null when not known."
+                          },
+                          "has": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "models",
+                                "loras",
+                                "presets"
+                              ]
+                            },
+                            "description": "The folders in `PS5SD` on this drive that hold a file. On the drive the models or LoRAs are on, that is the folder in use; on another drive, a copy.",
+                            "example": [
+                              "loras",
+                              "presets"
+                            ]
                           }
                         },
                         "additionalProperties": true
@@ -6370,8 +6390,8 @@
           "web UI"
         ],
         "operationId": "getStorageMove",
-        "summary": "State of the move of the models",
-        "description": "The state of the last move that `POST` started (`idle` before the first one).",
+        "summary": "State of the move, copy or load of the models",
+        "description": "The state of the last move, copy or load back that a `POST` started (`idle` before the first one). `GET storage/copy` and `GET storage/restore` give the same.",
         "responses": {
           "200": {
             "description": "The state.",
@@ -6391,16 +6411,26 @@
                         "failed",
                         "cancelled"
                       ],
-                      "description": "`preparing`: the model is unloaded and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted."
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
                     },
                     "from": {
                       "type": "string",
                       "example": "console",
-                      "description": "The drive that the first of `what` was on."
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
                     },
                     "to": {
                       "type": "string",
-                      "example": "ext1"
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
                     },
                     "what": {
                       "type": "array",
@@ -6408,14 +6438,15 @@
                         "type": "string",
                         "enum": [
                           "models",
-                          "loras"
+                          "loras",
+                          "presets"
                         ]
                       },
-                      "description": "What this move moves; empty while none has run."
+                      "description": "What the job moves, copies or loads; empty while none has run."
                     },
                     "file": {
                       "type": "string",
-                      "description": "The file being copied, as `models/<path>` or `loras/<path>`."
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
                     },
                     "error": {
                       "type": "string",
@@ -6427,7 +6458,7 @@
                     },
                     "files_total": {
                       "type": "integer",
-                      "description": "Files in the folders that move."
+                      "description": "Files in the folders of `what`."
                     },
                     "files_done": {
                       "type": "integer",
@@ -6435,7 +6466,7 @@
                     },
                     "skipped": {
                       "type": "integer",
-                      "description": "Files that were on the drive already, with the same size."
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
                     },
                     "bytes_total": {
                       "type": "integer",
@@ -6447,7 +6478,7 @@
                     },
                     "seconds": {
                       "type": "number",
-                      "description": "Since the move began; it stops at the end."
+                      "description": "Since the job began; it stops at the end."
                     }
                   },
                   "additionalProperties": true
@@ -6550,16 +6581,26 @@
                         "failed",
                         "cancelled"
                       ],
-                      "description": "`preparing`: the model is unloaded and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted."
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
                     },
                     "from": {
                       "type": "string",
                       "example": "console",
-                      "description": "The drive that the first of `what` was on."
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
                     },
                     "to": {
                       "type": "string",
-                      "example": "ext1"
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
                     },
                     "what": {
                       "type": "array",
@@ -6567,14 +6608,15 @@
                         "type": "string",
                         "enum": [
                           "models",
-                          "loras"
+                          "loras",
+                          "presets"
                         ]
                       },
-                      "description": "What this move moves; empty while none has run."
+                      "description": "What the job moves, copies or loads; empty while none has run."
                     },
                     "file": {
                       "type": "string",
-                      "description": "The file being copied, as `models/<path>` or `loras/<path>`."
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
                     },
                     "error": {
                       "type": "string",
@@ -6586,7 +6628,7 @@
                     },
                     "files_total": {
                       "type": "integer",
-                      "description": "Files in the folders that move."
+                      "description": "Files in the folders of `what`."
                     },
                     "files_done": {
                       "type": "integer",
@@ -6594,7 +6636,7 @@
                     },
                     "skipped": {
                       "type": "integer",
-                      "description": "Files that were on the drive already, with the same size."
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
                     },
                     "bytes_total": {
                       "type": "integer",
@@ -6606,7 +6648,7 @@
                     },
                     "seconds": {
                       "type": "number",
-                      "description": "Since the move began; it stops at the end."
+                      "description": "Since the job began; it stops at the end."
                     }
                   },
                   "additionalProperties": true
@@ -6645,7 +6687,7 @@
             }
           },
           "409": {
-            "description": "A move runs, an image job is queued or running, or a download is queued or running (code `conflict`), or the model is switching (code `switching`).",
+            "description": "A move, copy or load runs, an image job is queued or running, a download is queued or running, or a file is uploaded (code `conflict`), or the model is switching (code `switching`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6661,8 +6703,8 @@
           "web UI"
         ],
         "operationId": "cancelStorageMove",
-        "summary": "Stop the move of the models",
-        "description": "Stops a move while it copies: nothing is switched, and the model loads again. Ignored once the old copies are being deleted.",
+        "summary": "Stop the move, copy or load of the models",
+        "description": "Stops a move, a copy or a load back while it copies. A move switches nothing, and the model loads again; it is ignored once the old copies are being deleted. A copy or a load keeps the files copied so far.",
         "responses": {
           "200": {
             "description": "The state; it turns `cancelled` once the copy has stopped.",
@@ -6682,16 +6724,26 @@
                         "failed",
                         "cancelled"
                       ],
-                      "description": "`preparing`: the model is unloaded and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted."
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
                     },
                     "from": {
                       "type": "string",
                       "example": "console",
-                      "description": "The drive that the first of `what` was on."
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
                     },
                     "to": {
                       "type": "string",
-                      "example": "ext1"
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
                     },
                     "what": {
                       "type": "array",
@@ -6699,14 +6751,15 @@
                         "type": "string",
                         "enum": [
                           "models",
-                          "loras"
+                          "loras",
+                          "presets"
                         ]
                       },
-                      "description": "What this move moves; empty while none has run."
+                      "description": "What the job moves, copies or loads; empty while none has run."
                     },
                     "file": {
                       "type": "string",
-                      "description": "The file being copied, as `models/<path>` or `loras/<path>`."
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
                     },
                     "error": {
                       "type": "string",
@@ -6718,7 +6771,7 @@
                     },
                     "files_total": {
                       "type": "integer",
-                      "description": "Files in the folders that move."
+                      "description": "Files in the folders of `what`."
                     },
                     "files_done": {
                       "type": "integer",
@@ -6726,7 +6779,7 @@
                     },
                     "skipped": {
                       "type": "integer",
-                      "description": "Files that were on the drive already, with the same size."
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
                     },
                     "bytes_total": {
                       "type": "integer",
@@ -6738,7 +6791,887 @@
                     },
                     "seconds": {
                       "type": "number",
-                      "description": "Since the move began; it stops at the end."
+                      "description": "Since the job began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ps5sd/v1/app/storage/copy": {
+      "get": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "getStorageCopy",
+        "summary": "State of the copy of the models",
+        "description": "The same as `GET storage/move`: the state of the one move, copy or load back.",
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console",
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras",
+                          "presets"
+                        ]
+                      },
+                      "description": "What the job moves, copies or loads; empty while none has run."
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in the folders of `what`."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the job began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "copyModels",
+        "summary": "Copy the models, LoRAs and presets to another drive",
+        "description": "Copies the folders `models`, `loras` and `presets` to `PS5SD/` on another drive, in the background, as a backup. Nothing changes where they are: the model stays loaded and the app keeps using its folders. A file of 16 MiB or more that is on the drive already with the same size is skipped; smaller files are copied again. `.part` files are not copied. A folder that is on the drive already is left out. Image jobs and model switches go on; downloads, uploads to `models` and `loras`, and changes to models and LoRAs answer 409 until it is done.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "to"
+                ],
+                "properties": {
+                  "to": {
+                    "type": "string",
+                    "enum": [
+                      "console",
+                      "ext0",
+                      "ext1",
+                      "usb0",
+                      "usb1",
+                      "usb2",
+                      "usb3",
+                      "usb4",
+                      "usb5",
+                      "usb6",
+                      "usb7"
+                    ],
+                    "example": "usb1"
+                  },
+                  "what": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "models",
+                        "loras",
+                        "presets"
+                      ]
+                    },
+                    "description": "What is copied. Left out: all three.",
+                    "example": [
+                      "loras",
+                      "presets"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The copy has started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console",
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras",
+                          "presets"
+                        ]
+                      },
+                      "description": "What the job moves, copies or loads; empty while none has run."
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in the folders of `what`."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the job began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (code `invalid_request`): `to` is not a drive, nothing is mounted there, everything asked for is on it already, or `what` names something else.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A move, copy or load runs, a download is queued or running, a file is uploaded, or the drive of a folder in `what` is not there (code `conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "cancelStorageCopy",
+        "summary": "Stop the copy of the models",
+        "description": "The same as `DELETE storage/move`: stops the one move, copy or load back while it copies.",
+        "responses": {
+          "200": {
+            "description": "The state; it turns `cancelled` once the copy has stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console",
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras",
+                          "presets"
+                        ]
+                      },
+                      "description": "What the job moves, copies or loads; empty while none has run."
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in the folders of `what`."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the job began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ps5sd/v1/app/storage/restore": {
+      "get": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "getStorageRestore",
+        "summary": "State of the load of the models",
+        "description": "The same as `GET storage/move`: the state of the one move, copy or load back.",
+        "responses": {
+          "200": {
+            "description": "The state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console",
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras",
+                          "presets"
+                        ]
+                      },
+                      "description": "What the job moves, copies or loads; empty while none has run."
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in the folders of `what`."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the job began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "restoreModels",
+        "summary": "Load a copy of the models, LoRAs and presets back",
+        "description": "Copies the files of `PS5SD/models`, `PS5SD/loras` and `PS5SD/presets` on `from` into the folders the app uses now (presets go to the console), in the background. A file that is there already is never overwritten: it is skipped. `.part` files are not copied. Image jobs and model switches go on; downloads, uploads to `models` and `loras`, and changes to models and LoRAs answer 409 until it is done.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "from"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "enum": [
+                      "console",
+                      "ext0",
+                      "ext1",
+                      "usb0",
+                      "usb1",
+                      "usb2",
+                      "usb3",
+                      "usb4",
+                      "usb5",
+                      "usb6",
+                      "usb7"
+                    ],
+                    "example": "usb1"
+                  },
+                  "what": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "models",
+                        "loras",
+                        "presets"
+                      ]
+                    },
+                    "description": "What is loaded. Left out: each folder `from` has a copy of, apart from the ones in use on `from`.",
+                    "example": [
+                      "loras",
+                      "presets"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The load has started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console",
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras",
+                          "presets"
+                        ]
+                      },
+                      "description": "What the job moves, copies or loads; empty while none has run."
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in the folders of `what`."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the job began; it stops at the end."
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (code `invalid_request`): `from` is not a drive or nothing is mounted there, it has no copy of what was asked for, or `what` names something else.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is needed, or it is wrong (code `unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A request with the login cookie lacks the header `X-PS5SD-Request` (code `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A move, copy or load runs, a download is queued or running, a file is uploaded, or the drive a folder in `what` goes to is not there (code `conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "web UI"
+        ],
+        "operationId": "cancelStorageRestore",
+        "summary": "Stop the load of the models",
+        "description": "The same as `DELETE storage/move`: stops the one move, copy or load back while it copies.",
+        "responses": {
+          "200": {
+            "description": "The state; it turns `cancelled` once the copy has stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "preparing",
+                        "copying",
+                        "deleting",
+                        "done",
+                        "failed",
+                        "cancelled"
+                      ],
+                      "description": "`preparing`: the model is unloaded (a move only) and the space checked; `copying`; `deleting`: the new folders are in use and the old copies are deleted (a move only)."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "move",
+                        "copy",
+                        "restore"
+                      ],
+                      "description": "What the job does: `move`, `copy` (a backup on a drive, `POST storage/copy`) or `restore` (a copy loaded back, `POST storage/restore`)."
+                    },
+                    "from": {
+                      "type": "string",
+                      "example": "console",
+                      "description": "The drive the files come from: for a move or a copy, the drive the first of `what` was on."
+                    },
+                    "to": {
+                      "type": "string",
+                      "example": "ext1",
+                      "description": "The drive the files go to: for a load back, the drive of the first of `what`."
+                    },
+                    "what": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "models",
+                          "loras",
+                          "presets"
+                        ]
+                      },
+                      "description": "What the job moves, copies or loads; empty while none has run."
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "The file being copied, as `models/<path>`, `loras/<path>` or `presets/<name>`."
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Why it failed; empty otherwise."
+                    },
+                    "warning": {
+                      "type": "string",
+                      "description": "Old copies that could not be deleted; empty otherwise."
+                    },
+                    "files_total": {
+                      "type": "integer",
+                      "description": "Files in the folders of `what`."
+                    },
+                    "files_done": {
+                      "type": "integer",
+                      "description": "Files copied or skipped so far."
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "description": "Files that were on the drive already: for a move or a copy with the same size, for a load back any file of that name."
+                    },
+                    "bytes_total": {
+                      "type": "integer",
+                      "description": "Bytes to copy (without the skipped files)."
+                    },
+                    "bytes_done": {
+                      "type": "integer",
+                      "description": "Bytes copied so far."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "description": "Since the job began; it stops at the end."
                     }
                   },
                   "additionalProperties": true

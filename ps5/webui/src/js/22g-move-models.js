@@ -1,4 +1,4 @@
-  // ---------- move the models and LoRAs to another drive ----------
+  // ---------- move the models and LoRAs to another drive, back them up and load them back ----------
   // They can live on the console's SSD (the folder /data/PS5SD), on extended storage (/mnt/ext0, /mnt/ext1) or on
   // a USB drive (/mnt/usb0 to usb7). GET /ps5sd/v1/app/storage tells where (models_on, loras_on) and the drives
   // they can go to (drives). Models and LoRAs can be on different drives. An older app has no loras_on: the page
@@ -7,6 +7,11 @@
   // asks it to stop. The app unloads the model, copies each file and checks its size, switches the
   // folders, deletes the old copies and loads the model again. A failure or a cancel before the switch leaves
   // everything where it was. An older app answers 404 and every part of this stays hidden.
+  // A newer app also has a backup: POST storage/copy {"to": "usb2", "what": ["loras", "presets"]} copies the
+  // folders to a drive and changes nothing where they are, and POST storage/restore {"from": "usb2", "what": [...]}
+  // copies the files that are missing back. Presets always live on the console: they are copied, never moved. The
+  // three are one job at a time, and GET and DELETE storage/move follow and stop whichever runs (its mode says
+  // which; none: a move). Such an app tells with has in each drive which kinds that drive holds.
   // bytes a second through ftpsrv, by the kind of drive they go to, only for the time in the question
   // (docs/CONSOLE.md, 2026-11-29: 152.7 GB to the M.2 at 212 MB/s on average, 84 MB/s to /data).
   // A USB drive is not measured.
@@ -18,10 +23,13 @@
     timer: 0,
     mine: false,     // this page started or saw the move that ran: it shows how it ended
     cancelling: false,
-    busy: false      // the POST is on its way
+    busy: false,     // the POST is on its way
+    noBackup: false  // a POST of copy or restore answered 404: no Copy here and Load until the page reloads
   };
-  var mvPick = {};   // per drive id: which kinds are ticked, { models: true, loras: true }; kept across redraws
-  var mvAsk = null;  // the kinds the open dialog is about
+  var mvPick = {};   // per drive id: which kinds are ticked for Move and Copy, { models: true }; kept across redraws
+  var mvLoadPick = {};   // the same for Load from this drive
+  var mvAsk = null;  // what the open dialog is about: { mode: 'move' | 'copy' | 'restore', what: [kinds] }
+  var MOVE_KINDS = ['models', 'loras', 'presets'];
 
   function moveRunning(d) { return !!d && (d.state === 'preparing' || d.state === 'copying' || d.state === 'deleting'); }
 
@@ -55,28 +63,52 @@
     return h + (h === 1 ? ' hour ' : ' hours ') + (m % 60) + ' minutes';
   }
 
-  // 'the models', 'the LoRAs' or 'the models and LoRAs' for a list of kinds
+  function kindName(kind) { return kind === 'loras' ? 'LoRAs' : kind === 'presets' ? 'presets' : 'models'; }
+
+  // 'a', 'a and b', 'a, b and c'
+  function joinAnd(list) {
+    return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
+  }
+
+  // 'the models', 'the LoRAs and presets', 'the models, LoRAs and presets' for a list of kinds
   function whatPhrase(what) {
-    var m = what.indexOf('models') >= 0, l = what.indexOf('loras') >= 0;
-    return m && l ? 'the models and LoRAs' : l ? 'the LoRAs' : 'the models';
+    var names = [];
+    for (var i = 0; i < MOVE_KINDS.length; i++) if (what.indexOf(MOVE_KINDS[i]) >= 0) names.push(kindName(MOVE_KINDS[i]));
+    return 'the ' + (joinAnd(names) || 'models');
   }
 
   function capFirst(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
-  // The kinds a move state moves. An older app has no what: both.
+  // The kinds a state is about. An older app has no what: models and LoRAs.
   function moveWhat(m) {
     var w = m && m.what && m.what.length ? m.what : null, out = [];
     if (w) {
-      if (w.indexOf('models') >= 0) out.push('models');
-      if (w.indexOf('loras') >= 0) out.push('loras');
+      for (var i = 0; i < MOVE_KINDS.length; i++) if (w.indexOf(MOVE_KINDS[i]) >= 0) out.push(MOVE_KINDS[i]);
     }
     return out.length ? out : ['models', 'loras'];
   }
 
-  // Where this kind is: { drive, path, there }. An older app has one place for both.
-  function kindOn(d, kind) { return kind === 'loras' && d.loras_on ? d.loras_on : d.models_on; }
+  // 'move', 'copy' or 'restore'
+  function moveMode(m) { return m && (m.mode === 'copy' || m.mode === 'restore') ? m.mode : 'move'; }
+  function modeNoun(mode) { return mode === 'restore' ? 'load' : mode; }
+  // 'to usb2' or, for a load, 'from usb2'
+  function moveToFrom(m) { return moveMode(m) === 'restore' ? 'from ' + driveShort(m.from) : 'to ' + driveShort(m.to); }
 
-  // The kinds that are not on this drive yet.
+  // A newer app that can copy and load: its drives say what they hold.
+  function backupOn(d) {
+    if (!d || !d.loras_on || mv.noBackup) return false;
+    var list = d.drives || [];
+    for (var i = 0; i < list.length; i++) if (Array.isArray(list[i].has)) return true;
+    return false;
+  }
+
+  // Where this kind is: { drive, path, there }. An older app has one place for both. Presets are on the console.
+  function kindOn(d, kind) {
+    if (kind === 'presets') return { drive: 'console', path: '/data/PS5SD/presets', there: true };
+    return kind === 'loras' && d.loras_on ? d.loras_on : d.models_on;
+  }
+
+  // The kinds a move can bring to this drive: those that are not on it yet.
   function moveKinds(d, id) {
     var out = [];
     if (kindOn(d, 'models').drive !== id) out.push('models');
@@ -84,11 +116,39 @@
     return out;
   }
 
+  // The kinds with a box for Move and Copy: those, and the presets for a copy to a drive.
+  function copyKinds(d, id) {
+    var out = moveKinds(d, id);
+    if (backupOn(d) && id !== 'console') out.push('presets');
+    return out;
+  }
+
   // The ticked ones of those (all of them when the drive has no choice, or nothing was ticked yet).
   function chosenFor(d, id) {
-    var ks = moveKinds(d, id), pick = mvPick[id] || {}, out = [];
+    var ks = copyKinds(d, id), pick = mvPick[id] || {}, out = [];
     for (var i = 0; i < ks.length; i++) if (!d.loras_on || pick[ks[i]] !== false) out.push(ks[i]);
     return out;
+  }
+
+  // The ticked ones a move takes: presets never move.
+  function movedFor(d, id) {
+    return chosenFor(d, id).filter(function (k) { return k !== 'presets'; });
+  }
+
+  // The kinds this drive holds a copy of that can be loaded: they live elsewhere, on a drive that is there.
+  function loadKinds(d, u) {
+    var has = u.has || [], out = [];
+    if (!backupOn(d)) return out;
+    for (var i = 0; i < MOVE_KINDS.length; i++) {
+      var k = MOVE_KINDS[i];
+      if (has.indexOf(k) >= 0 && kindOn(d, k).drive !== u.id && !kindGone(d, k)) out.push(k);
+    }
+    return out;
+  }
+
+  function loadChosen(d, u) {
+    var pick = mvLoadPick[u.id] || {};
+    return loadKinds(d, u).filter(function (k) { return pick[k] !== false; });
   }
 
   function kindGone(d, kind) { return kindOn(d, kind).there === false; }
@@ -124,7 +184,21 @@
     }, 8000);
   }
 
-  // A new answer: draw it, poll every 2 s while it runs, tell the end and reload what the move changed.
+  function endToast(m) {
+    var mode = moveMode(m), ph = capFirst(whatPhrase(moveWhat(m)));
+    if (m.state === 'done') {
+      return (mode === 'copy' ? ph + ' are copied to ' + driveShort(m.to) + '.'
+        : mode === 'restore' ? ph + ' from ' + driveShort(m.from) + ' are loaded.'
+        : ph + ' are on ' + driveName(m.to) + '.') + (m.warning ? ' ' + m.warning : '');
+    }
+    if (m.state === 'cancelled') {
+      return mode === 'move' ? 'The move was cancelled. Everything is where it was.'
+        : 'The ' + modeNoun(mode) + ' ' + moveToFrom(m) + ' was cancelled.';
+    }
+    return 'The ' + modeNoun(mode) + ' failed' + (m.error ? ': ' + m.error : '.');
+  }
+
+  // A new answer: draw it, poll every 2 s while it runs, tell the end and reload what the job changed.
   function setMove(data) {
     if (!data || typeof data.state !== 'string') return;
     var wasRun = moveRunning(mv.data), run = moveRunning(data);
@@ -138,9 +212,7 @@
     } else {
       mv.cancelling = false;
       if (wasRun) {
-        toast(data.state === 'done' ? capFirst(whatPhrase(moveWhat(data))) + ' are on ' + driveName(data.to) + '.' + (data.warning ? ' ' + data.warning : '')
-          : data.state === 'cancelled' ? 'The move was cancelled. Everything is where it was.'
-          : 'The move failed' + (data.error ? ': ' + data.error : '.'), data.state === 'done' ? 6000 : 9000);
+        toast(endToast(data), data.state === 'done' ? 6000 : 9000);
         loadStorage(null);   // the folders and the free space are new
         loadModels(null);
         loadLoras(null);
@@ -169,28 +241,39 @@
     return out.join('\n');
   }
 
-  function askMove(id) {
-    var d = stor.data, u = d.used || {}, free = storDrive(id) ? storDrive(id).free : null;
-    var chosen = chosenFor(d, id);
-    if (!chosen.length) return;
-    var gone = splitGone(d, chosen, true), here = splitGone(d, chosen, false), all = !here.length;
-    mvAsk = chosen;
+  // The confirm box of the three. OK goes to startMove (dlgFor.move, as 14-presets.js has it).
+  function openMoveDlg(id, ask, title, lines, ok) {
+    mvAsk = ask;
     dlgFor = { move: id };
     dlgFrom = document.activeElement;
-    text($('dlg-title'), (all ? 'Use ' + driveName(id) : 'Move ' + whatPhrase(chosen) + ' to ' + driveName(id)) + '?');
+    text($('dlg-title'), title);
+    text($('dlg-body'), lines.join('\n'));
+    $('dlg-body').style.whiteSpace = 'pre-line';
+    $('dlg-ok').className = 'on';
+    $('dlg-ok').disabled = false;
+    $('dlg-cancel').disabled = false;
+    text($('dlg-ok'), ok);
+    show('dlg', true, 'flex');
+    $('dlg-cancel').focus();
+  }
+
+  // 'This takes about 3 minutes (about 85 MB/s).'
+  function timeLine(id, need) {
+    var to = storDrive(id), rate = to ? MOVE_RATE[to.kind] : 0;
+    return rate ? 'This takes about ' + spanText(need / rate) + ' (about ' + Math.round(rate / 1e6) + ' MB/s).'
+      : 'How long it takes depends on the drive: a USB drive is much slower than the M.2 SSD.';
+  }
+
+  function askMove(id) {
+    var d = stor.data, u = d.used || {}, free = storDrive(id) ? storDrive(id).free : null;
+    var chosen = movedFor(d, id);
+    if (!chosen.length) return;
+    var gone = splitGone(d, chosen, true), here = splitGone(d, chosen, false), all = !here.length;
+    var ask = { mode: 'move', what: chosen };
+    var title = (all ? 'Use ' + driveName(id) : 'Move ' + whatPhrase(chosen) + ' to ' + driveName(id)) + '?';
     var lines = [];
     if (gone.length) lines.push(goneBody(d, gone, id, all));
-    if (all) {
-      text($('dlg-body'), lines.join('\n'));
-      $('dlg-body').style.whiteSpace = 'pre-line';
-      $('dlg-ok').className = 'on';
-      $('dlg-ok').disabled = false;
-      $('dlg-cancel').disabled = false;
-      text($('dlg-ok'), 'Use it');
-      show('dlg', true, 'flex');
-      $('dlg-cancel').focus();
-      return;
-    }
+    if (all) { openMoveDlg(id, ask, title, lines, 'Use it'); return; }
     var need = movedBytes(here), srcs = [], from = [];
     for (var i = 0; i < here.length; i++) {
       var dr = kindOn(d, here[i]).drive;
@@ -200,52 +283,99 @@
       from.push(bytes(need) + ' (' + bytes(u.models) + ' of models, ' + bytes(u.loras) + ' of LoRAs) from ' + driveName(srcs[0]));
     } else {
       for (var k = 0; k < here.length; k++) {
-        from.push(bytes(u[here[k]]) + ' of ' + (here[k] === 'loras' ? 'LoRAs' : 'models') + ' from ' + driveName(kindOn(d, here[k]).drive));
+        from.push(bytes(u[here[k]]) + ' of ' + kindName(here[k]) + ' from ' + driveName(kindOn(d, here[k]).drive));
       }
     }
     lines.push('Moves ' + from.join(', ') + '.');
     if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
-    var to = storDrive(id), rate = to ? MOVE_RATE[to.kind] : 0;
-    lines.push(rate ? 'This takes about ' + spanText(need / rate) + ' (about ' + Math.round(rate / 1e6) + ' MB/s).'
-      : 'How long it takes depends on the drive: a USB drive is much slower than the M.2 SSD.');
+    lines.push(timeLine(id, need));
     lines.push('No images can be made while they move. The model is unloaded and loads again afterwards.');
     lines.push('If the move stops, the files stay where they are.');
-    text($('dlg-body'), lines.join('\n'));
-    $('dlg-body').style.whiteSpace = 'pre-line';
-    $('dlg-ok').className = 'on';
-    $('dlg-ok').disabled = false;
-    $('dlg-cancel').disabled = false;
-    text($('dlg-ok'), 'Move');
-    show('dlg', true, 'flex');
-    $('dlg-cancel').focus();
+    openMoveDlg(id, ask, title, lines, 'Move');
   }
 
+  // The kinds of this list by the drive they are on: [{ drive: 'console', kinds: [...] }].
+  function byDrive(d, kinds) {
+    var out = [];
+    for (var i = 0; i < kinds.length; i++) {
+      var dr = kindOn(d, kinds[i]).drive, g = null;
+      for (var j = 0; j < out.length; j++) if (out[j].drive === dr) g = out[j];
+      if (!g) { g = { drive: dr, kinds: [] }; out.push(g); }
+      g.kinds.push(kinds[i]);
+    }
+    return out;
+  }
+
+  function askCopy(id) {
+    var d = stor.data, u = d.used || {}, free = storDrive(id) ? storDrive(id).free : null;
+    var chosen = chosenFor(d, id), here = splitGone(d, chosen, false), gone = splitGone(d, chosen, true);
+    if (!here.length) return;
+    var lines = [];
+    var from = byDrive(d, here).map(function (g) {
+      return joinAnd(g.kinds.map(function (k) { return bytes(u[k]) + ' of ' + kindName(k); })) + ' from ' + driveName(g.drive);
+    });
+    lines.push('Copies ' + from.join('; ') + '.');
+    byDrive(d, gone).forEach(function (g) {
+      lines.push('The drive ' + g.drive + ' is not there, so ' + whatPhrase(g.kinds) + ' are not copied.');
+    });
+    if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
+    lines.push(timeLine(id, movedBytes(here)));
+    lines.push('Nothing on the console changes. Images can be made meanwhile; uploads and downloads wait until it is done.');
+    lines.push('Files of 16 MB or more that are on ' + driveShort(id) + ' already with the same size are skipped.');
+    openMoveDlg(id, { mode: 'copy', what: here }, 'Copy ' + whatPhrase(here) + ' to ' + driveName(id) + '?', lines, 'Copy');
+  }
+
+  function askLoad(id) {
+    var d = stor.data, u = storDrive(id);
+    var chosen = u ? loadChosen(d, u) : [];
+    if (!chosen.length) return;
+    var lines = byDrive(d, chosen).map(function (g) {
+      return capFirst(whatPhrase(g.kinds)) + ' go to ' + driveName(g.drive) + '.';
+    });
+    lines.push('Only files that are missing are copied; a file that is there is never overwritten. Images can be made meanwhile; ' +
+      'uploads and downloads wait until it is done.');
+    openMoveDlg(id, { mode: 'restore', what: chosen }, 'Load ' + whatPhrase(chosen) + ' from ' + driveShort(id) + '?', lines, 'Load');
+  }
+
+  // OK in the dialog: id is the drive moved or copied to, or loaded from.
   function startMove(id) {
-    var d = stor.data, what = mvAsk || ['models', 'loras'], body = { to: id };
-    if (d && d.loras_on) body.what = what.slice();
+    var d = stor.data, ask = mvAsk || { mode: 'move', what: ['models', 'loras'] }, mode = ask.mode, what = ask.what;
+    var body = mode === 'restore' ? { from: id } : { to: id };
+    if (mode !== 'move' || (d && d.loras_on)) body.what = what.slice();
     $('dlg-ok').disabled = true;
     $('dlg-cancel').disabled = true;
     text($('dlg-ok'), 'Starting…');
-    req('POST', APP + '/storage/move', body, function (code, data) {
+    req('POST', APP + '/storage/' + mode, body, function (code, data) {
       closeDlg();
       if (code === 202 || code === 200) {
-        delete mvPick[id];   // the next move starts with both ticked again
+        delete (mode === 'restore' ? mvLoadPick : mvPick)[id];   // the next one starts with all ticked again
         mv.mine = true;
-        toast('Moving ' + whatPhrase(what) + ' to ' + driveShort(id) + '. No images can be made until it is done.', 6000);
+        toast(mode === 'move' ? 'Moving ' + whatPhrase(what) + ' to ' + driveShort(id) + '. No images can be made until it is done.'
+          : (mode === 'copy' ? 'Copying ' + whatPhrase(what) + ' to ' : 'Loading ' + whatPhrase(what) + ' from ') + driveShort(id) +
+            '. Uploads and downloads wait until it is done.', 6000);
+        // a few small files can be done before the answer: the end is told and the lists reload as after a poll
+        if (data && !moveRunning(data)) mv.data = { state: 'preparing' };
         setMove(data);
         return;
       }
-      toast(errText(code, data, 'Could not start the move'), 9000);
+      if (mode !== 'move' && absent(code)) {
+        mv.noBackup = true;
+        toast('This app cannot do that yet.', 6000);
+        drawStorage();
+        return;
+      }
+      toast(errText(code, data, 'Could not start the ' + modeNoun(mode)), 9000);
       if (code === 409) moveCheck();
     }, 20000);
   }
 
   function cancelMove() {
+    var noun = modeNoun(moveMode(mv.data));
     mv.cancelling = true;
     drawMoveBox();
     req('DELETE', APP + '/storage/move', null, function (code, data) {
       if (code === 200 && data) setMove(data);
-      else { mv.cancelling = false; toast(errText(code, data, 'Could not cancel the move'), 6000); drawMoveBox(); }
+      else { mv.cancelling = false; toast(errText(code, data, 'Could not cancel the ' + noun), 6000); drawMoveBox(); }
     }, 15000);
   }
 
@@ -267,8 +397,9 @@
     if (!here.length || typeof u.free !== 'number') return '';
     var need = movedBytes(here);
     if (u.free >= need + MOVE_ROOM) return '';
-    return 'This may not fit: ' + (here.length === 2 ? 'all of them need ' : whatPhrase(here) + ' need ') + bytes(need + MOVE_ROOM) +
-      ' (the files and 1 GB more), ' + bytes(u.free) + ' are free. Files that are there already from a move that stopped are not copied again.';
+    return 'This may not fit: ' + (here.length > 1 ? 'all of them need ' : whatPhrase(here) + ' need ') + bytes(need + MOVE_ROOM) +
+      ' (the files and 1 GB more), ' + bytes(u.free) + ' are free. Files that are there already from ' +
+      (backupOn(stor.data) ? 'an earlier move or copy' : 'a move that stopped') + ' are not copied again.';
   }
 
   function drawWhere(id, label, o) {
@@ -276,38 +407,69 @@
     $(id).className = 'stline' + (o.there === false ? ' low' : '');
   }
 
-  // A row for a drive: the checkboxes for the kinds that are not on it, and the button.
-  function moveRow(d, u, run) {
-    var row = el('div', 'usbdrive'), head = el('div', 'usbhead'), nm = driveName(u.id), newer = !!d.loras_on;
-    head.appendChild(el('span', '', capFirst(nm)));
-    head.appendChild(el('span', '', typeof u.free === 'number' ? bytes(u.free) + ' free' : ''));
-    row.appendChild(head);
-    var b = actionButton('', function () { askMove(u.id); }), warn = el('div', 'cpline bad', '');
+  // A checkbox for a kind; pick keeps what is ticked.
+  function kindBox(pick, kind, label, changed) {
+    var lab = el('label', 'opt'), cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = pick[kind] !== false;
+    cb.onchange = function () { pick[kind] = cb.checked; changed(); };
+    lab.appendChild(cb);
+    lab.appendChild(el('span', '', label));
+    return lab;
+  }
+
+  // The boxes of the kinds that are not on this drive, with Move here and Copy here.
+  function moveActions(row, d, u, run) {
+    var newer = !!d.loras_on, ks = copyKinds(d, u.id), warn = el('div', 'cpline bad', '');
+    var b = moveKinds(d, u.id).length ? actionButton('', function () { askMove(u.id); }) : null;
+    var c = backupOn(d) ? actionButton('Copy here', function () { askCopy(u.id); }) : null;
     function upd() {
-      var chosen = chosenFor(d, u.id), why = fitWarning(d, u, chosen);
-      var all = chosen.length > 0 && !splitGone(d, chosen, false).length;
-      text(b, all ? 'Use this drive instead' : newer ? 'Move here' : 'Move models and LoRAs here');
-      b.disabled = run || !chosen.length;
+      var chosen = chosenFor(d, u.id), moved = movedFor(d, u.id), why = fitWarning(d, u, chosen);
+      if (b) {
+        var all = moved.length > 0 && !splitGone(d, moved, false).length;
+        text(b, all ? 'Use this drive instead' : newer ? 'Move here' : 'Move models and LoRAs here');
+        b.disabled = run || !moved.length;
+      }
+      if (c) {
+        // nothing to copy of kinds whose drive is gone
+        c.style.display = chosen.length && !splitGone(d, chosen, false).length ? 'none' : '';
+        c.disabled = run || !chosen.length;
+      }
       text(warn, why);
       warn.style.display = why ? '' : 'none';
     }
     if (newer) {
-      var ks = moveKinds(d, u.id), pick = mvPick[u.id] || (mvPick[u.id] = { models: true, loras: true });
+      var pick = mvPick[u.id] || (mvPick[u.id] = {});
       for (var i = 0; i < ks.length; i++) {
-        (function (kind) {
-          var lab = el('label', 'opt'), cb = document.createElement('input');
-          cb.type = 'checkbox';
-          cb.checked = pick[kind] !== false;
-          cb.onchange = function () { pick[kind] = cb.checked; upd(); };
-          lab.appendChild(cb);
-          lab.appendChild(el('span', '', (kind === 'loras' ? 'LoRAs' : 'Models') + ' (' + bytes(movedBytes([kind])) + ')'));
-          row.appendChild(lab);
-        })(ks[i]);
+        row.appendChild(kindBox(pick, ks[i], capFirst(kindName(ks[i])) + ' (' + bytes(movedBytes([ks[i]])) + ')', upd));
       }
     }
-    row.appendChild(b);
+    if (b) row.appendChild(b);
+    if (c) row.appendChild(c);
     row.appendChild(warn);
     upd();
+  }
+
+  // What a copy on this drive holds, with Load from this drive.
+  function loadActions(row, d, u, run) {
+    var ks = loadKinds(d, u), line = el('div', 'mvload'), pick = mvLoadPick[u.id] || (mvLoadPick[u.id] = {});
+    var b = actionButton('Load from this drive', function () { askLoad(u.id); });
+    function upd() { b.disabled = run || !loadChosen(d, u).length; }
+    line.appendChild(el('span', '', 'A copy on this drive:'));
+    for (var i = 0; i < ks.length; i++) line.appendChild(kindBox(pick, ks[i], capFirst(kindName(ks[i])), upd));
+    row.appendChild(line);
+    row.appendChild(b);
+    upd();
+  }
+
+  // A row for a drive: what can be moved or copied to it, and what can be loaded from it.
+  function moveRow(d, u, run) {
+    var row = el('div', 'usbdrive'), head = el('div', 'usbhead');
+    head.appendChild(el('span', '', capFirst(driveName(u.id))));
+    head.appendChild(el('span', '', typeof u.free === 'number' ? bytes(u.free) + ' free' : ''));
+    row.appendChild(head);
+    if (copyKinds(d, u.id).length) moveActions(row, d, u, run);
+    if (loadKinds(d, u).length) loadActions(row, d, u, run);
     return row;
   }
 
@@ -332,13 +494,46 @@
     }
     clear(box);
     for (var i = 0; i < list.length; i++) {
-      if (!moveKinds(d, list[i].id).length) continue;
+      if (!copyKinds(d, list[i].id).length && !loadKinds(d, list[i]).length) continue;
       box.appendChild(moveRow(d, list[i], run));
       shown++;
     }
     if (!shown) box.appendChild(el('p', 'hint', 'No other drive is there. Plug in a USB drive, or add extended storage, then press Refresh.'));
+    else if (backupOn(d)) {
+      box.appendChild(el('p', 'hint', 'Move here: the files leave the old drive, and the app reads them from the new one. ' +
+        'Copy here: a backup; nothing changes where they are now. ' +
+        'Load from this drive: copies a backup back and never overwrites a file that is there.'));
+    }
     drawMoveBox();
     drawMoveBanner();
+  }
+
+  // How a finished one ended.
+  function endLine(m) {
+    var mode = moveMode(m), to = driveShort(m.to), s = moveSummary(m);
+    var size = (m.bytes_total ? ', ' + bytes(m.bytes_total) : '') + (m.seconds ? ' in ' + spanText(m.seconds) : '') + '.';
+    if (mode === 'restore') {
+      var from = driveShort(m.from), sk = Number(m.skipped) || 0, t = Number(m.files_total) || 0;
+      if (m.state === 'done') {
+        // files_done counts the skipped ones too
+        return el('div', 'cpline', 'Loaded from ' + from + ': ' + Math.max(0, (Number(m.files_done) || 0) - sk) + ' of ' + t +
+          (t === 1 ? ' file' : ' files') + (sk ? ', ' + sk + (sk === 1 ? ' was' : ' were') + ' there already' : '') + size);
+      }
+      if (m.state === 'cancelled') return el('div', 'cpline', 'The load from ' + from + ' was cancelled. The files loaded so far stay.');
+      if (m.state === 'failed') {
+        return el('div', 'cpline bad', 'The load from ' + from + ' failed' + (m.error ? ': ' + m.error : '.') + ' The files loaded so far stay.');
+      }
+      return null;
+    }
+    if (m.state === 'done') return el('div', 'cpline', (mode === 'copy' ? 'Copied to ' : 'Moved to ') + to + ': ' + s + size);
+    var same = mode === 'copy' ? ' Nothing changed where the files are.' : ' Everything is where it was.';
+    var stay = ' Complete copies stay on ' + to + (mode === 'copy' ? '.' : ' and are skipped next time.');
+    if (m.state === 'cancelled') return el('div', 'cpline', 'The ' + mode + ' to ' + to + ' was cancelled.' + same + stay);
+    if (m.state === 'failed') {
+      return el('div', 'cpline bad', 'The ' + mode + ' to ' + to + ' failed' + (m.error ? ': ' + m.error : '.') +
+        same + (Number(m.files_done) > 0 ? stay : ''));
+    }
+    return null;
   }
 
   // The progress while it runs, and how the last one ended.
@@ -346,12 +541,12 @@
     var box = $('st-mvbox'), m = mv.data;
     clear(box);
     if (!moveOn() || !m) return;
-    var run = moveRunning(m), to = driveShort(m.to);
+    var run = moveRunning(m), mode = moveMode(m);
     if (run) {
       var head = el('div', 'usbhead');
-      head.appendChild(el('span', '', m.state === 'preparing' ? 'Getting ready to move to ' + to + '…'
+      head.appendChild(el('span', '', m.state === 'preparing' ? 'Getting ready to ' + modeNoun(mode) + ' ' + moveToFrom(m) + '…'
         : m.state === 'deleting' ? 'Deleting the old copies…'
-        : 'Moving to ' + to + ': ' + moveSummary(m)));
+        : (mode === 'copy' ? 'Copying ' : mode === 'restore' ? 'Loading ' : 'Moving ') + moveToFrom(m) + ': ' + moveSummary(m)));
       box.appendChild(head);
       var bar = el('div', 'bar' + (m.state === 'copying' ? '' : ' ind'));
       bar.appendChild(el('div', ''));
@@ -364,37 +559,29 @@
         if (m.file) box.appendChild(el('div', 'cpline mvfile', m.file));
       }
       if (m.state !== 'deleting') {
-        var c = actionButton(mv.cancelling ? 'Cancelling…' : 'Cancel the move', cancelMove);
+        var c = actionButton(mv.cancelling ? 'Cancelling…' : 'Cancel the ' + modeNoun(mode), cancelMove);
         c.disabled = mv.cancelling;
         c.className = 'mvcancel';
         box.appendChild(c);
       }
-      box.appendChild(el('p', 'hint', 'No images can be made until it is done.'));
+      box.appendChild(el('p', 'hint', mode === 'move' ? 'No images can be made until it is done.' : 'Uploads and downloads wait until it is done.'));
       return;
     }
     if (!mv.mine && m.state !== 'failed') return;
-    var s = moveSummary(m), line = null;
-    if (m.state === 'done') {
-      line = el('div', 'cpline', 'Moved to ' + to + ': ' + s + (m.bytes_total ? ', ' + bytes(m.bytes_total) : '') +
-        (m.seconds ? ' in ' + spanText(m.seconds) : '') + '.');
-    } else if (m.state === 'cancelled') {
-      line = el('div', 'cpline', 'The move to ' + to + ' was cancelled. Everything is where it was. Complete copies stay on ' + to + ' and are skipped next time.');
-    } else if (m.state === 'failed') {
-      line = el('div', 'cpline bad', 'The move to ' + to + ' failed' + (m.error ? ': ' + m.error : '.') +
-        ' Everything is where it was.' +
-        (Number(m.files_done) > 0 ? ' Complete copies stay on ' + to + ' and are skipped next time.' : ''));
-    }
+    var line = endLine(m);
     if (line) box.appendChild(line);
     if (m.warning) box.appendChild(el('p', 'hint bad', m.warning));
   }
 
-  // On the Models tab: a short note while the models move.
+  // On the Models tab: a short note while the models move, are copied or are loaded.
   function drawMoveBanner() {
     var m = mv.data, on = moveOn() && moveRunning(m);
     show('mvbanner', on);
     if (!on) return;
     var t = Number(m.bytes_total) || 0, d = Number(m.bytes_done) || 0;
-    text($('mvbtext'), capFirst(whatPhrase(moveWhat(m))) + ' are being moved to ' + driveShort(m.to) + (m.state === 'copying' ? ': ' + bytes(d) + ' of ' + bytes(t)
+    var mode = moveMode(m);
+    text($('mvbtext'), capFirst(whatPhrase(moveWhat(m))) + ' are being ' + (mode === 'copy' ? 'copied ' : mode === 'restore' ? 'loaded ' : 'moved ') +
+      moveToFrom(m) + (m.state === 'copying' ? ': ' + bytes(d) + ' of ' + bytes(t)
       : m.state === 'deleting' ? ': deleting the old copies' : ': getting ready'));
     $('mvbfill').style.width = (m.state === 'copying' ? movePct(m) : m.state === 'deleting' ? 100 : 0) + '%';
   }

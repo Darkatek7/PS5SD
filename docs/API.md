@@ -567,19 +567,23 @@ says so, for example "Not enough space on the console: it needs 7.3 GB, 5.1 GB a
 
 | Route | |
 |---|---|
-| `GET /ps5sd/v1/app/storage` | `{"console": {"path": "/data", "free": 88116887552}, "used": {"models": ..., "loras": ..., "gallery": ..., "upscalers": ...}, "usb": [{"id": "usb0", "path": "/mnt/usb0", "free": 15370747904}], "models_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "loras_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "drives": [{"id": "console", "kind": "console", "path": "/data", "free": ...}, {"id": "ext1", "kind": "extended", "path": "/mnt/ext1", "free": ...}]}`, in bytes |
+| `GET /ps5sd/v1/app/storage` | `{"console": {"path": "/data", "free": 88116887552}, "used": {"models": ..., "loras": ..., "gallery": ..., "upscalers": ..., "presets": ...}, "usb": [{"id": "usb0", "path": "/mnt/usb0", "free": 15370747904}], "models_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "loras_on": {"drive": "console", "path": "/data/PS5SD", "there": true}, "drives": [{"id": "console", "kind": "console", "path": "/data", "free": ..., "has": ["models", "loras", "presets"]}, {"id": "usb1", "kind": "usb", "path": "/mnt/usb1", "free": ..., "has": ["loras", "presets"]}]}`, in bytes |
 | `POST /ps5sd/v1/app/storage/move` | `{"to": "ext1"}`: moves the models and the LoRAs to that drive (below). `"what": ["loras"]` moves only the LoRAs, `["models"]` only the models. `202` with the state as `GET` gives it |
-| `GET /ps5sd/v1/app/storage/move` | the last move: `{"state": "idle", "from": "", "to": "", "what": [], "file": "", "error": "", "warning": "", "files_total": 0, "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}` |
-| `DELETE /ps5sd/v1/app/storage/move` | stops a move while it copies; `200` with the state |
+| `POST /ps5sd/v1/app/storage/copy` | `{"to": "usb1"}`: copies the models, the LoRAs and the presets to that drive, as a backup (below). `"what"` picks some of them, for example `["loras", "presets"]`. `202` with the state |
+| `POST /ps5sd/v1/app/storage/restore` | `{"from": "usb1"}`: loads a copy on that drive back (below). `"what"` picks some of it. `202` with the state |
+| `GET /ps5sd/v1/app/storage/move` | the last move, copy or load: `{"state": "idle", "mode": "move", "from": "", "to": "", "what": [], "file": "", "error": "", "warning": "", "files_total": 0, "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}`. `GET storage/copy` and `GET storage/restore` give the same |
+| `DELETE /ps5sd/v1/app/storage/move` | stops a move, a copy or a load while it copies; `200` with the state. `DELETE storage/copy` and `DELETE storage/restore` do the same |
 
 - `free` comes from ftpsrv (its `AVBL`): the title cannot read it itself. It is `null` when no FTP server
   answers. There is no total for the same reason.
 - `used` is what the folders hold; the sizes are kept for 30 s. `models` and `loras` are the folders where
-  the models and the LoRAs are now.
+  the models and the LoRAs are now. `presets` is `/data/PS5SD/presets`.
 - `usb` lists the USB drives that are plugged in (`/mnt/usb0` to `/mnt/usb7`).
 - `drives` lists every place the models and LoRAs can be: the console (`/data`), extended storage that is
   mounted (`/mnt/ext0`, `/mnt/ext1`: the M.2 SSD, or a USB drive the PS5 formatted as extended storage) and
-  the USB drives. `kind` is `console`, `extended` or `usb`.
+  the USB drives. `kind` is `console`, `extended` or `usb`. `has` lists the folders in `PS5SD` on that
+  drive that hold a file: `models`, `loras`, `presets`. On the drive the models or LoRAs are on, that is
+  the folder in use; on another drive, it is a copy (or what a move left there).
 - `models_on` says where the models are (`<path>/models`), and `loras_on` where the LoRAs are
   (`<path>/loras`). The two can be on different drives. `there` is `false` when that drive is not mounted.
   Its list is empty then, and uploads and changes to what is on it answer 409 until the drive is back or
@@ -620,6 +624,42 @@ the models, so the LoRAs can be on a USB drive while the models stay where they 
   LoRAs (delete, info, preview, lookup) answer `409` `conflict`.
 - Measured on the console: 152.7 GB moved to the M.2 in about 12 minutes (150 to 300 MB/s); about 85 MB/s
   go to `/data`.
+
+#### Copying them to a drive, and loading them back
+
+`POST storage/copy` makes a backup on another drive, for example a USB stick. It copies the folders to
+`PS5SD/models`, `PS5SD/loras` and `PS5SD/presets` on `to`: the same folders a move uses. Without `what` it
+takes all three. Nothing changes where the files are now: the model stays loaded, and the app goes on
+using its folders.
+
+- A file of 16 MiB or more that is on the drive already with the same size is not copied again
+  (`skipped`). Smaller files are always copied, so a changed preset is copied again.
+- A file that was deleted on the console stays in the copy.
+- `.part` files (a download that is not done) are not copied.
+- A folder that is on `to` already is left out: the LoRAs on `usb1` cannot be copied to `usb1`.
+- There is no `deleting` step: after `copying` the state is `done`.
+
+`POST storage/restore` loads a copy back. It copies the files of `PS5SD/models`, `PS5SD/loras` and
+`PS5SD/presets` on `from` into the folders the app uses now; presets go to the console.
+
+- It never overwrites a file: one that is there already, whatever its size, is skipped.
+- Without `what` it loads each folder `from` has a copy of, apart from the ones that are in use on `from`.
+- To use a copy where it is, without copying it back, move to that drive (`POST storage/move` with
+  `{"to": "usb1"}`): the files there are skipped, so nothing is copied, and the app switches to them.
+
+For both:
+
+- `mode` in the state is `copy` or `restore`; for a move it is `move`. `from` is the drive the files come
+  from, `to` the drive they go to (for a load back, the drive of the first folder in `what`).
+- It first checks the space, as a move does: the files to copy plus 1 GiB must be free on each drive
+  they go to (`state` `preparing`).
+- Image jobs and model switches go on. Downloads, uploads to `models` and `loras`, and changes to models and
+  LoRAs answer `409` `conflict` until it is done.
+- A failure or a `DELETE` stops it. The files copied so far stay.
+- Answers: `400` `invalid_request` for a drive that is not one of these or has nothing mounted, for a
+  folder that is on `to` already (a copy), for a drive without a copy of what was asked for (a load back),
+  and for a `what` that names something else; `409` `conflict` while a move, copy or load runs, a download
+  is queued or running, a file is uploaded, or the drive of a folder in `what` is not there.
 
 ## Uploading files
 

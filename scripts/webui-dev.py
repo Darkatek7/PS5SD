@@ -41,7 +41,16 @@ and files count, and only they switch drives at the end. A move to a USB drive (
 fails while it prepares when the moved bytes plus 1 GB do not fit its free space: LoRAs alone (17.7 GB) fit usb2,
 the models (134.9 GB) fit neither. GET /__mock/unplug toggles the drive of the models as gone (that kind's there
 false, the drive missing from drives), GET /__mock/unplug?loras (or /__mock/unplug-loras) the drive of the LoRAs.
-GET /__mock/old-app toggles the answers of an older app (no loras_on, no what in the state; POST ignores what).
+GET /__mock/old-app toggles the answers of an older app (no loras_on, no what or mode in the state; POST ignores what;
+no has on the drives, no used.presets, and storage/copy and storage/restore answer 404).
+The backup is faked too. Each drive has "has", the kinds it holds (at the start usb2 holds a copy of the LoRAs and
+presets; the console what lives there, and the presets; ext1 and usb0 nothing), and used has "presets" (48 KB). POST
+/ps5sd/v1/app/storage/copy {"to", "what"} and /ps5sd/v1/app/storage/restore {"from", "what"} run as the move does (about
+8 seconds, no delete phase); GET and DELETE of storage/move, copy and restore are the same job, and the state has
+"mode". A copy adds its kinds to the target's has (a cancelled one the kinds it had begun) and skips the files of the
+models and LoRAs that the target holds already; a copy to a USB drive that has no room fails (LoRAs to usb0). A load
+reports a third of its files as skipped. 400: a drive that is not mounted, nothing left to copy, no copy of a kind on
+the drive. 409: a job runs, or the drive of a kind is gone (/__mock/unplug).
 Everything else is still forwarded.
 
 --mock-gallery N answers the gallery with N mock images: the list (paged as the server pages it, at most 1000 an
@@ -1045,11 +1054,13 @@ ERROR_CODES = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 40
 
 class MockStorage:
     """In-memory stand-in for the storage routes: the console's space, the USB drives, the gallery copy, the
-    usb_copy setting and the move of the models and LoRAs. The copy and the move advance with the clock, so a
-    poll sees them move."""
+    usb_copy setting, the move of the models and LoRAs, and their backup (copy and restore). These advance with
+    the clock, so a poll sees them move."""
 
     CONSOLE = {"path": "/data", "free": 20347 * MB}
-    USED = {"models": 134900 * MB, "loras": 17700 * MB, "gallery": 3100 * MB, "upscalers": 200 * MB}
+    USED = {"models": 134900 * MB, "loras": 17700 * MB, "gallery": 3100 * MB, "upscalers": 200 * MB,
+            "presets": 48 * 1000}
+    KINDS = ("models", "loras", "presets")
     USB = [{"id": "usb0", "path": "/mnt/usb0", "free": 15277 * MB},
            {"id": "usb1", "path": "/mnt/usb1", "free": 800 * MB},
            {"id": "usb2", "path": "/mnt/usb2", "free": 64000 * MB}]
@@ -1065,7 +1076,8 @@ class MockStorage:
                 "models/text_encoders/t5xxl_fp16.safetensors", "models/clip/clip_l.safetensors",
                 "loras/krea/famegrid-spice.safetensors", "loras/flux/detail-slider.safetensors",
                 "loras/flux/film-grain.safetensors", "loras/sdxl/pixel-art.safetensors",
-                "loras/sdxl/watercolor.safetensors", "loras/zimage/portrait-light.safetensors"]
+                "loras/sdxl/watercolor.safetensors", "loras/zimage/portrait-light.safetensors",
+                "presets/flux-klein.txt", "presets/krea-2.txt", "presets/z-image.txt"]
 
     def __init__(self, gallery_names):
         self.lock = threading.Lock()
@@ -1074,7 +1086,8 @@ class MockStorage:
         self.job = None
         self.on = {"models": "console", "loras": "console"}   # the drive that holds each kind
         self.drives = [dict(d) for d in self.DRIVES]
-        self.mv = None                       # the move: {to, t0, fail, cancel_at, switched, ended}
+        self.mv = None                       # the move, copy or restore: {mode, from, to, t0, fail, cancel_at, ...}
+        self.copies = {"usb2": {"loras", "presets"}}   # per drive: the kinds it holds a copy of
         self.unplugged = {"models": False, "loras": False}   # /__mock/unplug: the drive of that kind is not there
         self.old_app = False                 # GET /__mock/old-app toggles: no loras_on, no what
 
@@ -1095,19 +1108,46 @@ class MockStorage:
         d = self._drive("console")
         return {"path": d["path"], "free": d["free"]}
 
+    def _on(self, kind):
+        return self.on.get(kind, "console")   # the presets are always on the console
+
+    def _gone(self):
+        """The drives that /__mock/unplug took away."""
+        return {self.on[k] for k in ("models", "loras") if self.unplugged[k] and self.on[k] != "console"}
+
+    def _has(self, drive):
+        """The kinds this drive holds files of: its copies and what lives on it."""
+        return [k for k in self.KINDS if self._on(k) == drive or k in self.copies.get(drive, ())]
+
+    def _sync_usb(self):
+        for u in self.USB:
+            d = self._drive(u["id"])
+            if d:
+                u["free"] = d["free"]
+
+    def _land(self, j, files):
+        """A copy ended after these files: the target holds their kinds, and has less room."""
+        if j["mode"] != "copy" or not files:
+            return
+        self.copies.setdefault(j["to"], set()).update(f.split("/")[0] for f in files)
+        dst = self._drive(j["to"])
+        if dst:
+            dst["free"] -= j["bytes"] * len(files) // len(j["files"])
+            self._sync_usb()
+
     def _move_state(self):
-        """The move as the app answers it, with the switch of the folders done when its time has come."""
+        """The job (move, copy or restore) as the app answers it, with what it changes done when its time has come."""
         j = self.mv
         if j is None:
-            return {"state": "idle", "from": "", "to": "", "what": [], "file": "", "error": "", "warning": "", "files_total": 0,
-                    "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}
+            return {"state": "idle", "mode": "move", "from": "", "to": "", "what": [], "file": "", "error": "", "warning": "",
+                    "files_total": 0, "files_done": 0, "skipped": 0, "bytes_total": 0, "bytes_done": 0, "seconds": 0}
         now = time.time()
         t = (j["ended"] or now) - j["t0"]
-        total, files = self._total(j["what"]), j["files"]
+        total, files = j["bytes"], j["files"]
         nfiles = len(files)
-        out = {"state": "", "from": j["from"], "to": j["to"], "what": list(j["what"]), "file": "", "error": "", "warning": "",
-               "files_total": nfiles, "files_done": 0, "skipped": 0, "bytes_total": total, "bytes_done": 0,
-               "seconds": int(t)}
+        out = {"state": "", "mode": j["mode"], "from": j["from"], "to": j["to"], "what": list(j["what"]), "file": "",
+               "error": "", "warning": "", "files_total": nfiles, "files_done": 0, "skipped": j["skipped"],
+               "bytes_total": total, "bytes_done": 0, "seconds": int(t)}
         if j["end_state"]:
             out["state"] = j["end_state"]
             out["error"] = j["error"]
@@ -1119,6 +1159,7 @@ class MockStorage:
         if j["cancel_at"] is not None and now >= j["cancel_at"] and t < self.MV_PREPARE + self.MV_COPY:
             frac = max(0.0, min(1.0, (j["cancel_at"] - j["t0"] - self.MV_PREPARE) / self.MV_COPY))
             j.update(end_state="cancelled", ended=j["cancel_at"], bytes_done=int(total * frac))
+            self._land(j, files[:int(frac * nfiles)])
             return self._move_state()
         if j["fail"] and t >= self.MV_PREPARE:
             j.update(end_state="failed", ended=j["t0"] + self.MV_PREPARE, bytes_done=0, error=j["fail"])
@@ -1134,6 +1175,10 @@ class MockStorage:
             out["file"] = files[out["files_done"]]
             return out
         out["bytes_done"], out["files_done"] = total, nfiles
+        if j["mode"] != "move":   # no folders to switch, nothing to delete
+            j.update(end_state="done", ended=j["t0"] + self.MV_PREPARE + self.MV_COPY, bytes_done=total)
+            self._land(j, files)
+            return self._move_state()
         if not j["switched"]:
             # the folders switch: the models are on the target, the free space changes
             j["switched"] = True
@@ -1141,14 +1186,12 @@ class MockStorage:
             for k in j["what"]:
                 src = self._drive(self.on[k])
                 self.on[k] = j["to"]
+                self.copies.get(j["to"], set()).discard(k)   # it lives there now
                 if src:
                     src["free"] += self.USED[k]
                 if dst:
                     dst["free"] -= self.USED[k]
-            for u in self.USB:
-                d = self._drive(u["id"])
-                if d:
-                    u["free"] = d["free"]
+            self._sync_usb()
         if t < self.MV_PREPARE + self.MV_COPY + self.MV_DELETE:
             out["state"] = "deleting"
             return out
@@ -1182,7 +1225,7 @@ class MockStorage:
         if not isinstance(to, str) or not to:
             return self._err(400, "invalid_request", "the body must be {\"to\": \"ext1\"}")
         if running:
-            return self._err(409, "conflict", "A move is already running.")
+            return self._err(409, "conflict", "A %s is already running." % self._noun(self.mv["mode"]))
         what = req.get("what") if not self.old_app else None
         if what is None:
             what = ["models", "loras"]
@@ -1201,8 +1244,72 @@ class MockStorage:
         if dst["kind"] == "usb" and total + 1000 * MB > dst["free"]:   # only a USB drive fails here (a real comparison)
             fail = "Not enough space on %s: the move needs %.1f GB, %.1f GB are free." % (to, (total + 1000 * MB) / 1e9, dst["free"] / 1e9)
         files = [f for f in self.MV_FILES if f.split("/")[0] in what]
-        self.mv = {"from": self.on[what[0]], "to": to, "what": what, "files": files, "t0": time.time(), "fail": fail,
-                   "cancel_at": None, "switched": False, "ended": None, "end_state": "", "bytes_done": 0, "error": ""}
+        self._start("move", self.on[what[0]], to, what, files, total, 0, fail)
+        return 202, self._move_state()
+
+    @staticmethod
+    def _noun(mode):
+        return "load" if mode == "restore" else mode
+
+    def _start(self, mode, src, to, what, files, total, skipped, fail):
+        self.mv = {"mode": mode, "from": src, "to": to, "what": what, "files": files, "bytes": total, "skipped": skipped,
+                   "t0": time.time(), "fail": fail, "cancel_at": None, "switched": False, "ended": None, "end_state": "",
+                   "bytes_done": 0, "error": ""}
+
+    @staticmethod
+    def _phrase(kinds):
+        names = [{"loras": "LoRAs"}.get(k, k) for k in kinds]
+        return "the " + (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1])
+
+    def _backup(self, mode, body):
+        """POST storage/copy and storage/restore."""
+        key = "to" if mode == "copy" else "from"
+        try:
+            req = json.loads(body or b"{}")
+        except ValueError:
+            req = None
+        drive = req.get(key) if isinstance(req, dict) else None
+        if not isinstance(drive, str) or not drive:
+            return self._err(400, "invalid_request", "the body must be {\"%s\": \"usb2\"}" % key)
+        what = req.get("what")
+        if what is not None and (not isinstance(what, list) or not what or any(k not in self.KINDS for k in what)):
+            return self._err(400, "invalid_request", "what must be a list of \"models\", \"loras\" and/or \"presets\".")
+        if self._move_state()["state"] in ("preparing", "copying", "deleting"):
+            return self._err(409, "conflict", "A %s is already running." % self._noun(self.mv["mode"]))
+        if self._drive(drive) is None or drive in self._gone():
+            return self._err(400, "invalid_request", "No such drive, or it is not plugged in: %s." % drive)
+        if what is None:
+            asked = list(self.KINDS) if mode == "copy" else self._has(drive)
+        else:
+            asked = [k for k in self.KINDS if k in what]
+        what = [k for k in asked if self._on(k) != drive]   # a kind that lives on the drive is left out
+        if not what:
+            if not asked:
+                return self._err(400, "invalid_request", "%s has no copy of the models, LoRAs or presets." % drive)
+            return self._err(400, "invalid_request", "%s are on %s already." % (self._phrase(asked), drive))
+        if mode == "restore":
+            missing = [k for k in what if k not in self._has(drive)]
+            if missing:
+                return self._err(400, "invalid_request", "%s has no copy of %s." % (drive, self._phrase(missing)))
+        for k in what:
+            if self._on(k) in self._gone():
+                return self._err(409, "conflict", "The drive with %s (%s) is not there." % (self._phrase([k]), self._on(k)))
+        files = [f for f in self.MV_FILES if f.split("/")[0] in what]
+        total = self._total(what)
+        if mode == "copy":
+            # the large files that the drive holds already are skipped; the presets are small and go again
+            there = [k for k in what if k != "presets" and k in self.copies.get(drive, ())]
+            skipped = len([f for f in files if f.split("/")[0] in there])
+            total -= self._total(there)
+        else:
+            skipped = len(files) // 3
+            total = total * (len(files) - skipped) // len(files)
+        src, to = (self._on(what[0]), drive) if mode == "copy" else (drive, self._on(what[0]))
+        fail = ""
+        dst = self._drive(to)
+        if mode == "copy" and dst["kind"] == "usb" and total + 1000 * MB > dst["free"]:
+            fail = "Not enough space on %s: the copy needs %.1f GB, %.1f GB are free." % (to, (total + 1000 * MB) / 1e9, dst["free"] / 1e9)
+        self._start(mode, src, to, what, files, total, skipped, fail)
         return 202, self._move_state()
 
     def _state(self):
@@ -1239,21 +1346,29 @@ class MockStorage:
             return None
         route = route[len(APP):]
         with self.lock:
-            if route == "storage/move" and method in ("GET", "POST", "DELETE"):
+            if route in ("storage/move", "storage/copy", "storage/restore") and method in ("GET", "POST", "DELETE"):
+                if route != "storage/move" and self.old_app:
+                    return self._err(404, "not_found", "not found")
+                if method == "POST" and route != "storage/move":
+                    return self._backup(route.split("/")[1], body)
                 code, out = self._move(method, body)
-                if self.old_app and "what" in out:
-                    out = dict(out)
-                    del out["what"]
+                if self.old_app:
+                    out = {k: v for k, v in out.items() if k not in ("what", "mode")}
                 return code, out
             if method == "GET" and route == "storage":
                 self._move_state()   # the switch of the folders is due
                 mo, lo = self._kind_on("models"), self._kind_on("loras")
-                gone = [x["drive"] for x in (mo, lo) if not x["there"]]
+                gone = self._gone()
                 drives = [dict(d) for d in self.drives if d["id"] not in gone]   # an unplugged drive is gone
-                out = {"console": self._console(), "used": dict(self.USED), "usb": [dict(u) for u in self.USB],
+                used = dict(self.USED)
+                out = {"console": self._console(), "used": used, "usb": [dict(u) for u in self.USB],
                        "models_on": mo, "drives": drives}
-                if not self.old_app:
+                if self.old_app:
+                    del used["presets"]
+                else:
                     out["loras_on"] = lo
+                    for d in drives:
+                        d["has"] = self._has(d["id"])
                 return 200, out
             if method == "GET" and route == "gallery/copy":
                 return 200, self._state()

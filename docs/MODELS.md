@@ -883,6 +883,27 @@ drive has not been measured. A USB stick is much slower to read from: SDXS
 (683 MB) was read in 7.5 s (about 90 MB/s), so a 7 GB SDXL checkpoint needs over a minute just to read.
 The weights are read at the first image after a switch, not at the switch itself.
 
+### A backup on a USB drive
+
+A recovery of the console wipes `/data`, and with it the models, LoRAs and presets that are there. A copy on
+a USB drive brings them back without downloading them again.
+
+1. In Settings, under **Storage**, each other drive also has **Copy here**, with the box **Presets** next to
+   **Models** and **LoRAs**. The page says how much it copies, and asks first.
+2. The files are copied to `PS5SD/models`, `PS5SD/loras` and `PS5SD/presets` on the drive. Nothing changes
+   on the console: images can be made meanwhile. Downloads and uploads wait until it is done.
+3. A drive with a copy says **A copy on this drive**, with a box for each folder it holds, and has **Load from
+   this drive**. It copies the files that are missing back to where the app keeps them now. A file that is
+   there already is never overwritten.
+
+- Copy again after changes: large files that are on the drive already with the same size are skipped, so
+  only new ones and the small files (info, pictures, presets) are copied. A file deleted on the console
+  stays in the copy.
+- To use the copy where it is instead, press **Move here** on that drive: its files are there already, so
+  nothing is copied, and the app reads them from the drive.
+- A failure or **Cancel** stops it; the files copied so far stay.
+- The drive must be exFAT for models of 4 GB or more, as for a move.
+
 ### A preset with a file on a drive
 
 A preset can also name a file anywhere on a drive with an absolute path, without moving anything:

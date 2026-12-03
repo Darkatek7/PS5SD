@@ -282,6 +282,7 @@ std::string storage_info_json() {
     s.loras     = cache.get("loras:" + loras, now, [&] { return dir_bytes(loras); });
     s.gallery   = cache.get("gallery", now, [] { return dir_bytes(kOutputs); });
     s.upscalers = cache.get("upscalers", now, [] { return dir_bytes(kUpscalers); });
+    s.presets   = cache.get("presets", now, [] { return dir_bytes(kPresets); });
     s.usb       = usb_drives("/mnt");
     for (UsbDrive & d : s.usb) {
         if (s.console_free >= 0 && ftp_free_space(d.path, free_bytes, error)) {
@@ -296,6 +297,7 @@ std::string storage_info_json() {
         } else if (s.console_free >= 0 && ftp_free_space(d.path, free_bytes, error)) {
             d.free_bytes = static_cast<int64_t>(free_bytes);
         }
+        d.has = kinds_with_files(drive_root(d.id));  // the live folders, or a copy (a backup) to load back
     }
     const StorageDrives on = storage_drives_now();
     s.models_drive = on.models;
@@ -1452,24 +1454,31 @@ bool move_commit(const std::string & to, const std::vector<std::string> & what, 
     return true;
 }
 
-// The TV's phase and the log, at each step of a move.
+// The TV's phase and the log, at each step of a move, a copy (a backup) or a load back.
 void on_move_state(const MoveState & st) {
-    const std::string what  = move_what_text(st.what);  // "the models", "the LoRAs", "the models and LoRAs"
-    const std::string title = "Moving " + what;
+    const std::string what = move_what_text(st.what);  // "the models", "the LoRAs and presets", ...
+    const bool        copy = st.mode == "copy", restore = st.mode == "restore";
+    const std::string job  = copy ? "copy" : restore ? "load" : "move";
+    const std::string title = (copy ? "Copying " : restore ? "Loading " : "Moving ") + what;
+    const std::string drive = restore ? "from " + st.from : "to " + st.to;
     if (st.state == "preparing") {
-        set_phase(title, "Unloading the model, checking the space on " + st.to);
+        set_phase(title, copy || restore ? "Checking the space" : "Unloading the model, checking the space on " + st.to);
     } else if (st.state == "copying") {
-        set_phase(title, gigabytes_text(st.bytes_done) + " of " + gigabytes_text(st.bytes_total) + " to " + st.to);
+        set_phase(title, gigabytes_text(st.bytes_done) + " of " + gigabytes_text(st.bytes_total) + " " + drive);
     } else if (st.state == "deleting") {
         set_phase(title, "Deleting the old copies");
     } else if (st.state == "done" || st.state == "failed" || st.state == "cancelled") {
-        std::printf("ps5sd: move of %s from %s to %s %s after %.0f s: %llu of %llu files, %s copied%s%s\n", what.c_str(),
-                    st.from.c_str(), st.to.c_str(), st.state.c_str(), st.seconds, (unsigned long long) st.files_done,
-                    (unsigned long long) st.files_total, gigabytes_text(st.bytes_done).c_str(),
-                    st.error.empty() ? "" : "; ", (st.error + st.warning).c_str());
-        notify_outcome((st.state == "done"        ? "PS5SD: " + what + " are on " + st.to + " now"
-                        : st.state == "cancelled" ? "PS5SD: the move of " + what + " was cancelled"
-                                                  : "PS5SD: the move of " + what + " failed, see the web UI")
+        std::printf("ps5sd: %s of %s from %s to %s %s after %.0f s: %llu of %llu files (%llu there already), %s copied%s%s\n",
+                    job.c_str(), what.c_str(), st.from.c_str(), st.to.c_str(), st.state.c_str(), st.seconds,
+                    (unsigned long long) st.files_done, (unsigned long long) st.files_total,
+                    (unsigned long long) st.skipped, gigabytes_text(st.bytes_done).c_str(), st.error.empty() ? "" : "; ",
+                    (st.error + st.warning).c_str());
+        const std::string done = copy      ? "PS5SD: " + what + " are copied to " + st.to
+                                 : restore ? "PS5SD: " + what + " from " + st.from + " are loaded"
+                                           : "PS5SD: " + what + " are on " + st.to + " now";
+        notify_outcome((st.state == "done"        ? done
+                        : st.state == "cancelled" ? "PS5SD: the " + job + " of " + what + " was cancelled"
+                                                  : "PS5SD: the " + job + " of " + what + " failed, see the web UI")
                            .c_str());
     }
 }
@@ -1500,12 +1509,18 @@ void stop_model_move() {
     mover().cancel();  // ignored when none runs, and once the old copies are being deleted
 }
 
-// POST storage/move {"to": "<drive>", "what": ["models", "loras"]}: the HTTP status, the state (or the
-// error) in out. Without what, both move.
-int start_move(const std::string & body, std::string & out) {
-    const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
-    if (!j.is_object() || !j.contains("to") || !j["to"].is_string()) {
-        out = error_json("the body must be {\"to\": \"<drive>\"}: console, ext0, ext1 or usb0 to usb7", "invalid_request");
+// POST storage/move {"to": "<drive>", "what": ["models", "loras"]}, storage/copy {"to": "<drive>",
+// "what": ["models", "loras", "presets"]} (a backup) and storage/restore {"from": "<drive>", "what": [...]}
+// (a copy loaded back): the HTTP status, the state (or the error) in out. mode: "move", "copy",
+// "restore". Without what: a move takes both kinds, a copy all three, a load back each kind the drive
+// has a copy of. One job runs at a time, and none while files are written into the folders.
+int start_storage_job(const std::string & mode, const std::string & body, std::string & out) {
+    const bool             move = mode == "move", restore = mode == "restore";
+    const char *           key  = restore ? "from" : "to";
+    const nlohmann::json   j    = nlohmann::json::parse(body, nullptr, false);
+    if (!j.is_object() || !j.contains(key) || !j[key].is_string()) {
+        out = error_json(std::string("the body must be {\"") + key + "\": \"<drive>\"}: console, ext0, ext1 or usb0 to usb7",
+                         "invalid_request");
         return 400;
     }
     std::vector<std::string> asked;
@@ -1519,52 +1534,82 @@ int start_move(const std::string & body, std::string & out) {
             }
         }
         if (!ok) {
-            out = error_json("what must be a list of \"models\" and \"loras\", with at least one of them", "invalid_request");
+            out = error_json(move ? "what must be a list of \"models\" and \"loras\", with at least one of them"
+                                  : "what must be a list of \"models\", \"loras\" and \"presets\", with at least one of them",
+                             "invalid_request");
             return 400;
         }
     }
-    const std::string to = j["to"].get<std::string>();
-    MovePlan          plan;
-    std::string       plan_error;
-    if (!plan_move(to, asked, storage_drives_now(), plan, plan_error)) {
+    const std::string drive_id = j[key].get<std::string>();
+    if (storage_drive_ok(drive_id) && !drive_there("/mnt", drive_id)) {
+        // first: an empty mount point holds no copy, which would be the wrong answer
+        out = error_json("nothing is mounted at /mnt/" + drive_id, "invalid_request");
+        return 400;
+    }
+    const StorageDrives now = storage_drives_now();
+    MovePlan            plan;
+    std::string         plan_error;
+    const bool          planned = move      ? plan_move(drive_id, asked, now, plan, plan_error)
+                                  : restore ? plan_restore(drive_id, asked, now, plan, plan_error)
+                                            : plan_copy(drive_id, asked, now, plan, plan_error);
+    if (!planned) {
         out = error_json(plan_error, "invalid_request");
         return 400;
     }
     const std::string & from = plan.from;
+    const std::string & to   = plan.roots.to_ids.empty() ? drive_id : plan.roots.to_ids[0];
     const std::string   what = move_what_text(plan.what);
-    if (!drive_there("/mnt", to)) {
-        out = error_json("nothing is mounted at /mnt/" + to, "invalid_request");
-        return 400;
+    // a move: from may be gone (unplugged): nothing is copied then, and the folders of to are used from now on.
+    // A copy needs each source, a load back each place it writes to.
+    if (!move) {
+        for (size_t i = 0; i < plan.what.size(); i++) {
+            const std::string & kind  = plan.what[i];
+            const std::string   other = restore ? plan.roots.to_ids[i] : mm_kind_drive(now, kind);
+            if (!drive_there("/mnt", other)) {
+                out = error_json("the drive " + other + " that holds " + move_what_text({ kind }) +
+                                     " is not there; plug it in first",
+                                 "conflict");
+                return 409;
+            }
+        }
     }
-    // from may be gone (unplugged): nothing is copied then, and the folders of to are used from now on
+    const std::string job = move ? "move " : restore ? "load " : "copy ";
     if (g_quit_requested) {
         out = error_json("the app is stopping", "stopping");
         return 409;
     }
     if (mover().running()) {
-        out = error_json("a move of the models or LoRAs runs already", "conflict");
-        return 409;
-    }
-    if (g_switching || g_switch_pending) {
-        out = error_json("the server is switching the model; move " + what + " when it is done", "switching");
-        return 409;
-    }
-    if (const int jobs = sd_server_jobs_pending(); jobs > 0) {
-        out = error_json(std::to_string(jobs) + (jobs == 1 ? " image job is" : " image jobs are") +
-                             " queued or running; move " + what + " when they are done, or cancel them",
+        const MoveState st = mover().state();
+        out = error_json(move_what_text(st.what) + (st.mode == "copy" ? " are being copied" : st.mode == "restore"
+                                                                                                 ? " are being loaded"
+                                                                                                 : " are being moved") +
+                             "; try again when that is done",
                          "conflict");
         return 409;
     }
+    if (move && (g_switching || g_switch_pending)) {
+        out = error_json("the server is switching the model; move " + what + " when it is done", "switching");
+        return 409;
+    }
+    if (move) {
+        if (const int jobs = sd_server_jobs_pending(); jobs > 0) {
+            out = error_json(std::to_string(jobs) + (jobs == 1 ? " image job is" : " image jobs are") +
+                                 " queued or running; move " + what + " when they are done, or cancel them",
+                             "conflict");
+            return 409;
+        }
+    }
     if (downloader_busy()) {
-        out = error_json("a download is queued or running; move " + what + " when it is done, or cancel it", "conflict");
+        out = error_json("a download is queued or running; " + job + what + " when it is done, or cancel it", "conflict");
         return 409;
     }
     std::string error;
     {
-        // an upload or a lookup that writes into the folders now would leave its file behind in the old ones
+        // an upload or a lookup that writes into the folders now would leave its file behind in the old ones,
+        // or half a file in the copy
         std::lock_guard<std::mutex> lock(g_move_gate);
         if (g_folder_writes > 0) {
-            out = error_json("a file is being uploaded, or a model or LoRA looked up; move " + what + " when it is done",
+            out = error_json("a file is being uploaded, or a model or LoRA looked up; " + job + what + " when it is done",
                              "conflict");
             return 409;
         }
@@ -1573,7 +1618,7 @@ int start_move(const std::string & body, std::string & out) {
             return 409;
         }
     }
-    std::printf("ps5sd: move of %s from %s to %s asked for\n", what.c_str(), from.c_str(), to.c_str());
+    std::printf("ps5sd: %sof %s from %s to %s asked for\n", job.c_str(), what.c_str(), from.c_str(), to.c_str());
     out = move_state_json(mover().state());
     return 202;
 }
@@ -1581,7 +1626,8 @@ int start_move(const std::string & body, std::string & out) {
 // Why a request may not run now because of where the models or the LoRAs are, "" when it may. models
 // and loras say which folders it writes into; a download may go to either. While a move runs (of
 // either kind: the server has no model then), nothing writes into the folders or loads a model
-// (ask_switch says so itself); while the drive that holds a kind is not there, nothing is written
+// (ask_switch says so itself); while a copy or a load back runs, nothing writes into them either (a
+// copy would take half a file, a load back could meet one), but a model loads; while the drive that holds a kind is not there, nothing is written
 // to its empty mount point. A download is refused only when both drives are gone: with one there, it
 // is queued, and the downloader lets it wait if it is for the other (kind_there). Called with
 // g_move_gate held.
@@ -1591,7 +1637,10 @@ std::string storage_refusal_locked(bool models, bool loras, bool download) {
     }
     if (mover().running()) {
         const MoveState st = mover().state();
-        return move_what_text(st.what) + " are being moved to " + st.to + "; try again when the move is done";
+        return st.mode == "copy"      ? move_what_text(st.what) + " are being copied to " + st.to + "; try again when the copy is done"
+               : st.mode == "restore" ? move_what_text(st.what) + " are being loaded from " + st.from +
+                                            "; try again when that is done"
+                                      : move_what_text(st.what) + " are being moved to " + st.to + "; try again when the move is done";
     }
     const StorageDrives on = storage_drives_now();
     const bool models_out  = !drive_there("/mnt", on.models), loras_out = !drive_there("/mnt", on.loras);
@@ -1611,8 +1660,15 @@ std::string storage_refusal_locked(bool models, bool loras, bool download) {
 class FolderWrite {
   public:
     std::string enter(const std::string & m, const std::string & p) {
-        if (m == "GET" || p == "storage/move") {
+        if (m == "GET" || p == "storage/move" || p == "storage/copy" || p == "storage/restore") {
             return "";
+        }
+        if (p == "models/active") {
+            // a switch writes no file: a copy or a load back lets it run (a move does not, nor ask_switch)
+            const std::string job = mover().running_mode();
+            if (job == "copy" || job == "restore") {
+                return "";
+            }
         }
         const bool models = p.rfind("models", 0) == 0 || p.rfind("uploads/models/", 0) == 0;
         const bool loras  = p.rfind("loras", 0) == 0 || p.rfind("uploads/loras/", 0) == 0;
@@ -1668,7 +1724,7 @@ int ask_switch(const std::string & id, std::string & out) {
         out = error_json("the app is stopping", "stopping");
         return 409;
     }
-    if (mover().running()) {
+    if (mover().running_mode() == "move") {
         out = error_json("the models and LoRAs are being moved to another drive; switch when the move is done", "conflict");
         return 409;
     }
@@ -2020,8 +2076,13 @@ bool set_api_key(bool on, std::string & error) {
 //                       "failed", "to", "done", "total", "skipped", "bytes",
 //                       "error"} (usb_copy.hpp).
 //   storage (GET)       {"console": {"path", "total", "free"}, "used": {"models",
-//                       "loras", "gallery", "upscalers"}, "usb": [{"id", "path",
-//                       "total", "free"}]} (storage.hpp).
+//                       "loras", "gallery", "upscalers", "presets"}, "usb": [{"id",
+//                       "path", "total", "free"}], "models_on", "loras_on",
+//                       "drives": [{"id", "kind", "path", "free", "has"}]} (storage.hpp).
+//   storage/move, storage/copy, storage/restore (POST): move the models or LoRAs
+//                       to a drive, copy them and the presets to one (a backup),
+//                       or load such a copy back (model_move.hpp); (GET) the
+//                       state of the one that runs or ran last, (DELETE) stops it.
 //   icon.png, manifest.webmanifest (GET): the title's icon and the web
 //                       manifest (pwa.hpp), open without the API key.
 //   tags (GET)          {"files": [...], "tags": n}: the tag files in
@@ -2428,12 +2489,12 @@ extern "C" int sd_app_request(const char * method, const char * path, const char
     } else if (m == "GET" && p == "storage") {
         out    = storage_info_json();
         status = 200;
-    } else if (m == "GET" && p == "storage/move") {
+    } else if (m == "GET" && (p == "storage/move" || p == "storage/copy" || p == "storage/restore")) {
         out    = move_state_json(mover().state());
         status = 200;
-    } else if (m == "POST" && p == "storage/move") {
-        status = start_move(body != nullptr ? std::string(body, body_len) : std::string(), out);
-    } else if (m == "DELETE" && p == "storage/move") {
+    } else if (m == "POST" && (p == "storage/move" || p == "storage/copy" || p == "storage/restore")) {
+        status = start_storage_job(p.substr(8), body != nullptr ? std::string(body, body_len) : std::string(), out);
+    } else if (m == "DELETE" && (p == "storage/move" || p == "storage/copy" || p == "storage/restore")) {
         mover().cancel();
         out    = move_state_json(mover().state());
         status = 200;
