@@ -320,7 +320,7 @@
     });
     if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
     lines.push(timeLine(id, movedBytes(here)));
-    lines.push('Nothing on the console changes. Images can be made meanwhile; uploads and downloads wait until it is done.');
+    lines.push('Nothing on the console changes. Images can be made meanwhile; downloads and uploads cannot start until it is done.');
     lines.push('Files of 16 MB or more that are on ' + driveShort(id) + ' already with the same size are skipped.');
     openMoveDlg(id, { mode: 'copy', what: here }, 'Copy ' + whatPhrase(here) + ' to ' + driveName(id) + '?', lines, 'Copy');
   }
@@ -333,7 +333,7 @@
       return capFirst(whatPhrase(g.kinds)) + ' go to ' + driveName(g.drive) + '.';
     });
     lines.push('Only files that are missing are copied; a file that is there is never overwritten. Images can be made meanwhile; ' +
-      'uploads and downloads wait until it is done.');
+      'downloads and uploads cannot start until it is done.');
     openMoveDlg(id, { mode: 'restore', what: chosen }, 'Load ' + whatPhrase(chosen) + ' from ' + driveShort(id) + '?', lines, 'Load');
   }
 
@@ -352,7 +352,7 @@
         mv.mine = true;
         toast(mode === 'move' ? 'Moving ' + whatPhrase(what) + ' to ' + driveShort(id) + '. No images can be made until it is done.'
           : (mode === 'copy' ? 'Copying ' + whatPhrase(what) + ' to ' : 'Loading ' + whatPhrase(what) + ' from ') + driveShort(id) +
-            '. Uploads and downloads wait until it is done.', 6000);
+            '. Downloads and uploads cannot start until it is done.', 6000);
         // a few small files can be done before the answer: the end is told and the lists reload as after a poll
         if (data && !moveRunning(data)) mv.data = { state: 'preparing' };
         setMove(data);
@@ -564,7 +564,7 @@
         c.className = 'mvcancel';
         box.appendChild(c);
       }
-      box.appendChild(el('p', 'hint', mode === 'move' ? 'No images can be made until it is done.' : 'Uploads and downloads wait until it is done.'));
+      box.appendChild(el('p', 'hint', mode === 'move' ? 'No images can be made until it is done.' : 'Downloads and uploads cannot start until it is done.'));
       return;
     }
     if (!mv.mine && m.state !== 'failed') return;

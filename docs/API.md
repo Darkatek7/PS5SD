@@ -644,8 +644,9 @@ using its folders.
 
 - It never overwrites a file: one that is there already, whatever its size, is skipped.
 - Without `what` it loads each folder `from` has a copy of, apart from the ones that are in use on `from`.
-- To use a copy where it is, without copying it back, move to that drive (`POST storage/move` with
-  `{"to": "usb1"}`): the files there are skipped, so nothing is copied, and the app switches to them.
+- To use a copy where it is instead, move to that drive (`POST storage/move` with `{"to": "usb1"}`). That
+  is a move: the large files there are skipped, the small ones are copied again, the app switches to the
+  drive, and the files on the console are deleted. The drive then holds the only copy.
 
 For both:
 

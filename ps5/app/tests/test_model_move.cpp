@@ -1284,6 +1284,37 @@ void test_restore() {
     check(e.enter == 0 && e.leave == 0 && e.commits == 0, "no standby, no commit");
 }
 
+// A file that turns up during a load back (a preset saved meanwhile) is not overwritten either.
+void test_restore_late() {
+    Drives d("restore-late");
+    Env    e("restore-late-env");
+    write(d.root("usb1") / "loras" / "l.safetensors", bytes_of('l', 500));
+    write(d.root("usb1") / "presets" / "new.txt", "steps=8\n");
+    fs::create_directories(d.root("console") / "presets");
+    MovePlan    plan;
+    std::string error;
+    check(plan_restore("usb1", { "loras", "presets" }, StorageDrives{ "console", "console" }, plan, error, d.mnt(),
+                       d.console()),
+          "planned: " + error);
+    e.roots    = plan.roots;
+    const fs::path saved = d.root("console") / "presets" / "new.txt";
+    e.put_hook = [&](int call, const std::string &, const std::string &, const std::atomic<bool> &,
+                     const std::function<void(uint64_t)> &, std::string &) -> std::optional<bool> {
+        if (call == 1) {
+            write(saved, "steps=6, mine\n");  // saved while the LoRA is copied
+        }
+        return std::nullopt;
+    };
+    ModelMover mover(e.hooks(), 0);
+    check(e.run(mover, plan.from, plan.roots.to_ids[0]), "runs");
+    const MoveState s = mover.state();
+    check(s.state == "done" && s.files_total == 2 && s.files_done == 2 && s.skipped == 1 && s.bytes_total == 500 &&
+              e.puts == 1,
+          "the LoRA loaded, the preset skipped: " + move_state_json(s));
+    check(read(saved) == "steps=6, mine\n", "the preset saved meanwhile is kept");
+    check(read(d.root("console") / "loras" / "l.safetensors") == bytes_of('l', 500), "the LoRA is back");
+}
+
 // The room for a load back is asked of each drive it writes to.
 void test_restore_space() {
     Drives d("restore-space");
@@ -1324,6 +1355,7 @@ int main() {
     test_copy();
     test_copy_source_gone();
     test_restore();
+    test_restore_late();
     test_restore_space();
     test_loras_only();
     test_storage_file_kept();

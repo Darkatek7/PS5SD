@@ -942,7 +942,12 @@ class ModelMover {
             }
             uint64_t        now_size = 0;
             std::error_code ec;
-            if (!item.skip && roots.mode == "copy" && !mm_local_size(item.src, now_size) &&
+            if (!item.skip && restore && sink->size(item.dst, now_size)) {
+                // there since the listing (a preset saved meanwhile): a load back never overwrites
+                std::lock_guard<std::mutex> lock(m_);
+                state_.skipped++;
+                state_.bytes_total -= std::min(state_.bytes_total, item.size);
+            } else if (!item.skip && roots.mode == "copy" && !mm_local_size(item.src, now_size) &&
                 std::filesystem::is_directory(mm_trim_slash(roots.from[item.root]), ec)) {
                 // gone since the listing (a preset deleted meanwhile), its folder still there: a backup
                 // has nothing to take. A folder that is gone (a drive pulled) fails in copy_one.
