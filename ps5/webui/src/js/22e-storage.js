@@ -3,8 +3,9 @@
   // the USB drives that are plugged in. The Settings card shows it, Get more and Downloads show the free
   // space, and the gallery copies files to a drive (POST /ps5sd/v1/app/gallery/copy, followed with GET).
   // Both routes are new: an older app answers 404 and every part of this stays hidden.
-  // A newer app adds models_on (the drive that holds the models and LoRAs) and drives (the drives they can move
-  // to): the free space of Get more and Downloads is then the one of that drive, and 22g-move-models.js moves them.
+  // A newer app adds models_on and loras_on (the drives that hold the models and the LoRAs) and drives (the
+  // drives they can move to): the free space of Get more and Downloads is then the one of the models' drive, with
+  // the LoRAs' next to it when that is another one, and 22g-move-models.js moves them.
   var LOW_SPACE = 10e9;   // under this many bytes free the bar turns to a warning
   var stor = {
     ok: null,        // the route exists (null = not asked yet)
@@ -36,7 +37,14 @@
     return !!m && m.there === false;
   }
 
-  // The free bytes on the drive that holds the models and LoRAs, or -1 when not known (or not there).
+  // Where the LoRAs are when that is another drive than the models' (loras_on of a newer app), else null.
+  function lorasApart() {
+    var d = stor.ok ? stor.data : null;
+    return d && d.models_on && d.loras_on && d.loras_on.drive !== d.models_on.drive ? d.loras_on : null;
+  }
+
+  // The free bytes on the drive that holds the models (and the LoRAs, unless lorasApart), or -1 when not known
+  // (or not there).
   // An older app has the console only.
   function storFree() {
     var d = stor.ok ? stor.data : null;
@@ -78,19 +86,27 @@
 
   // The free space line in Get more and Downloads, and the warning on a catalog entry that does not fit.
   function drawFree() {
-    var free = storFree(), gone = storGone();
+    var free = storFree(), gone = storGone(), lo = lorasApart(), more = '';
+    if (lo) {
+      // the LoRAs are on a drive of their own: its room, or that it is gone
+      var ld = lo.drive === 'console' ? (stor.data.console || null) : storDrive(lo.drive);
+      var lw = lo.drive === 'console' ? 'the console' : lo.drive;
+      more = lo.there === false ? ' The drive with the LoRAs (' + lw + ') is not there. Plug it in: their downloads and uploads wait for it.'
+        : ' LoRAs go to ' + lw + (ld && typeof ld.free === 'number' ? ': ' + bytes(ld.free) + ' free.' : '.');
+    }
     var lines = document.getElementsByClassName('freeline');
     for (var i = 0; i < lines.length; i++) {
       lines[i].style.display = free >= 0 || gone ? 'block' : 'none';
       if (gone) {
-        text(lines[i], 'The drive with the models and LoRAs (' + freeWhere() + ') is not there. Plug it in: downloads and uploads wait for it.');
+        text(lines[i], 'The drive with the models' + (lo ? '' : ' and LoRAs') + ' (' + freeWhere() + ') is not there. Plug it in: ' +
+          (lo ? 'their ' : '') + 'downloads and uploads wait for it.' + more);
         lines[i].className = 'freeline low';
         continue;
       }
       if (free < 0) continue;
       text(lines[i], 'Free on ' + freeWhere() + ': ' + bytes(free) +
-        (free < LOW_SPACE ? '. That is little: delete a model you do not use before a large download.' : '.'));
-      lines[i].className = 'freeline' + (free < LOW_SPACE ? ' low' : '');
+        (free < LOW_SPACE ? '. That is little: delete a model you do not use before a large download.' : '.') + more);
+      lines[i].className = 'freeline' + (free < LOW_SPACE || (lo && lo.there === false) ? ' low' : '');
     }
     drawCatalog();
   }

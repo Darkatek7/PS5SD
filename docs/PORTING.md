@@ -353,8 +353,8 @@ instead of trapping, so `main.cpp` reports an out-of-memory load or generation a
   afterwards, and `main.cpp` keeps the folders as run-time values (`models_dir()`,
   `loras_dir()`, `library()`), which the downloader gets too (`downloader_set_roots`). `--lora-model-dir` is
   passed with each load, so a load after the move uses the new folder. A drive that is not mounted stays the
-  place: that kind's list is empty, the download queue waits (it needs both drives), and `storage_refusal`
-  answers 409 for writes to that kind, so nothing is written under an empty mount point. The move runs on one thread (`ModelMover`): it holds the
+  place: that kind's list is empty, its downloads wait in the queue (`kind_there` in `downloader.cpp`), and
+  `storage_refusal` answers 409 for writes to that kind, so nothing is written under an empty mount point. The move runs on one thread (`ModelMover`): it holds the
   server in standby (`g_hold_standby`), lists the files, checks the space with `AVBL`, copies each through
   ftpsrv (`FtpMoveSink`: 8 MiB `pread()`s, one `STOR` of `<name>.part`, `RNFR`/`RNTO`) and checks its size,
   then writes `storage.txt` and switches the folders, deletes the old copies, and loads the model again.

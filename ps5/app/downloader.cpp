@@ -53,12 +53,19 @@ DownloaderConfig                   g_cfg;
 std::atomic<bool>                  g_stop{ false };
 bool                               g_started = false;
 
-// Where models and LoRAs go: g_cfg's at the start, another drive's after a move of the models
-// (downloader_set_roots). g_roots_there is false while the drive that holds them is not mounted;
-// the queue then waits, so nothing is written under an empty mount point.
+// Where models and LoRAs go: g_cfg's at the start, another drive's after a move
+// (downloader_set_roots). g_roots_there is false while the drive that holds the models is not
+// mounted, g_loras_there while the LoRAs' is not; the downloads of that kind then wait, so nothing
+// is written under an empty mount point.
 std::mutex        g_root_mutex;
 std::string       g_models_root, g_loras_root;
 std::atomic<bool> g_roots_there{ true };
+std::atomic<bool> g_loras_there{ true };
+
+// Is the drive there that a download of this kind goes to? Upscalers are on the console.
+bool kind_there(const std::string & kind) {
+    return kind == "loras" ? g_loras_there.load() : kind == "upscalers" ? true : g_roots_there.load();
+}
 
 std::string models_root() {
     std::lock_guard<std::mutex> lock(g_root_mutex);
@@ -914,15 +921,15 @@ void manager() {
         {
             std::unique_lock<std::mutex> lock(g_mutex);
             g_cv.wait(lock, [] {
-                return g_stop || (g_roots_there && std::any_of(g_items.begin(), g_items.end(), [](const std::unique_ptr<Item> & i) {
-                                      return i->rec.state == "queued";
-                                  }));
+                return g_stop || std::any_of(g_items.begin(), g_items.end(), [](const std::unique_ptr<Item> & i) {
+                           return i->rec.state == "queued" && kind_there(i->rec.kind);
+                       });
             });
             if (g_stop) {
                 return;
             }
             for (auto & i : g_items) {
-                if (i->rec.state == "queued") {
+                if (i->rec.state == "queued" && kind_there(i->rec.kind)) {
                     item = i.get();
                     break;
                 }
@@ -1528,6 +1535,7 @@ void downloader_start(const DownloaderConfig & config) {
             g_loras_root  = config.loras_dir;
         }
         g_roots_there = config.roots_there;
+        g_loras_there = config.loras_there;
         if (config.roots_there) {
             std::error_code ec;
             fs::create_directories(fs::u8path(config.models_dir), ec);
@@ -1564,15 +1572,17 @@ void downloader_start(const DownloaderConfig & config) {
     std::thread([] { run_guarded("download manager", manager); }).detach();
 }
 
-void downloader_set_roots(const std::string & models_dir, const std::string & loras_dir, bool there) {
+void downloader_set_roots(const std::string & models_dir, const std::string & loras_dir, bool models_there,
+                          bool loras_there) {
     {
         std::lock_guard<std::mutex> lock(g_root_mutex);
         g_models_root = models_dir;
         g_loras_root  = loras_dir;
     }
     {
-        std::lock_guard<std::mutex> lock(g_mutex);  // the manager checks g_roots_there under it
-        g_roots_there = there;
+        std::lock_guard<std::mutex> lock(g_mutex);  // the manager checks both under it
+        g_roots_there = models_there;
+        g_loras_there = loras_there;
     }
     g_cv.notify_all();
 }

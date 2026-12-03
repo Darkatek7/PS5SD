@@ -855,10 +855,11 @@ loaded already.
   models without a chat encoder (SDXL, Anima), if people ask for it.
 - [ ] **Choose what moves** ([issue 30](https://github.com/Darkatek7/PS5SD/issues/30)): the models and the
   LoRAs each have their own drive, and a move takes both or one of them (`"what": ["loras"]`, boxes in
-  Settings, Storage). So the LoRAs can go to a USB stick that is too small, or FAT32, for the models.
+  Settings, Storage). So the LoRAs can go to a USB stick that is too small for the models. A download waits
+  for the drive of its own kind.
   `storage.txt` gets a second line for the LoRAs' drive. Built, with host tests and the page against the
   mock; the run on the console is open (a LoRAs-only move to a USB drive and back, a start with that drive
-  unplugged, an update from 1.11.0). Presets stay on the console; a copy of them to a USB drive, as the
+  unplugged, a FAT32 stick, an update from 1.11.0). Presets stay on the console; a copy of them to a USB drive, as the
   gallery has one, is not built.
 - [ ] **Krea 2 with two LoRAs**: 0.70 GB of LoRAs at 1024x1024 fail with `out_of_memory` right after a start,
   in 1.10.0 and 1.11.0, although the LoRA check says they fit (CONSOLE.md, 2026-11-30). The run of 2026-11-28

@@ -26,7 +26,8 @@ namespace ps5sd {
 struct DownloaderConfig {
     std::string models_dir;          // /data/PS5SD/models, or on another drive (storage.txt)
     std::string loras_dir;           // /data/PS5SD/loras (kind "loras"), the same
-    bool        roots_there = true;  // false: the drive that holds them is not mounted; the queue waits
+    bool        roots_there = true;  // false: the drive that holds the models is not mounted; their downloads wait
+    bool        loras_there = true;  // the same for the LoRAs' drive, which can be another one
     std::string upscalers_dir;       // /data/PS5SD/upscalers (kind "upscalers")
     std::string presets_dir;         // /data/PS5SD/presets
     std::string queue_file;          // /data/PS5SD/downloads.json
@@ -51,9 +52,10 @@ struct DownloaderConfig {
 // Loads the queue and starts the worker; queued files carry on.
 void downloader_start(const DownloaderConfig & config);
 
-// Where models and LoRAs go from now on: after a move of the models to another drive
-// (model_move.hpp). there false: that drive is not mounted, and the queue waits.
-void downloader_set_roots(const std::string & models_dir, const std::string & loras_dir, bool there);
+// Where models and LoRAs go from now on: after a move to another drive (model_move.hpp).
+// models_there or loras_there false: that kind's drive is not mounted, and its downloads wait.
+void downloader_set_roots(const std::string & models_dir, const std::string & loras_dir, bool models_there,
+                          bool loras_there);
 
 // True while a download is queued or running (a move of the models does not start then).
 bool downloader_busy();

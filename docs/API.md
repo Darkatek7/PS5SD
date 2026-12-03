@@ -583,7 +583,8 @@ says so, for example "Not enough space on the console: it needs 7.3 GB, 5.1 GB a
 - `models_on` says where the models are (`<path>/models`), and `loras_on` where the LoRAs are
   (`<path>/loras`). The two can be on different drives. `there` is `false` when that drive is not mounted.
   Its list is empty then, and uploads and changes to what is on it answer 409 until the drive is back or
-  the files are moved to another drive. Downloads wait while either drive is gone.
+  the files are moved to another drive. A download waits while the drive it goes to is gone; a new one is
+  refused (409) only when both drives are gone.
 
 #### Moving the models and LoRAs
 

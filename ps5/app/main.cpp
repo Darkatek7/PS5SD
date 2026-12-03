@@ -307,7 +307,7 @@ std::string storage_info_json() {
     const bool models_changed = s.models_there != g_models_there.exchange(s.models_there);
     const bool loras_changed  = s.loras_there != g_loras_there.exchange(s.loras_there);
     if (models_changed || loras_changed) {
-        // a drive came or went: the download queue goes on or waits (it needs both)
+        // a drive came or went: the downloads of that kind go on or wait
         if (models_changed) {
             std::printf("ps5sd: the drive %s %s\n", on.models.c_str(), s.models_there ? "is there again" : "is gone");
         }
@@ -315,15 +315,15 @@ std::string storage_info_json() {
             std::printf("ps5sd: the drive %s %s\n", on.loras.c_str(), s.loras_there ? "is there again" : "is gone");
         }
         // as they are now: a move may have switched them
-        downloader_set_roots(models_dir(), loras_dir(), s.models_there && s.loras_there);
+        downloader_set_roots(models_dir(), loras_dir(), s.models_there, s.loras_there);
     }
     return storage_json(s);
 }
 
 // ---- Models and LoRAs on another drive (model_move.hpp) ----------------------------------
 
-// Sets where the models and the LoRAs are, for the routes, the library and the downloader. Downloads
-// wait while one of the two drives is not there.
+// Sets where the models and the LoRAs are, for the routes, the library and the downloader. A
+// download waits while the drive of its kind is not there.
 void set_storage_root(const StorageDrives & on) {
     const std::string models = drive_root(on.models) + "/models", loras = drive_root(on.loras) + "/loras";
     const bool        models_there = drive_there("/mnt", on.models), loras_there = drive_there("/mnt", on.loras);
@@ -336,7 +336,7 @@ void set_storage_root(const StorageDrives & on) {
     }
     g_models_there = models_there;
     g_loras_there  = loras_there;
-    downloader_set_roots(models, loras, models_there && loras_there);
+    downloader_set_roots(models, loras, models_there, loras_there);
 }
 
 // The worker loads no model while this is set: a move of the models runs.
@@ -1582,7 +1582,9 @@ int start_move(const std::string & body, std::string & out) {
 // and loras say which folders it writes into; a download may go to either. While a move runs (of
 // either kind: the server has no model then), nothing writes into the folders or loads a model
 // (ask_switch says so itself); while the drive that holds a kind is not there, nothing is written
-// to its empty mount point. Called with g_move_gate held.
+// to its empty mount point. A download is refused only when both drives are gone: with one there, it
+// is queued, and the downloader lets it wait if it is for the other (kind_there). Called with
+// g_move_gate held.
 std::string storage_refusal_locked(bool models, bool loras, bool download) {
     if (!models && !loras && !download) {
         return "";
@@ -1592,8 +1594,9 @@ std::string storage_refusal_locked(bool models, bool loras, bool download) {
         return move_what_text(st.what) + " are being moved to " + st.to + "; try again when the move is done";
     }
     const StorageDrives on = storage_drives_now();
-    const bool models_gone = (models || download) && !drive_there("/mnt", on.models);
-    const bool loras_gone  = (loras || download) && !drive_there("/mnt", on.loras);
+    const bool models_out  = !drive_there("/mnt", on.models), loras_out = !drive_there("/mnt", on.loras);
+    const bool models_gone = models_out && (models || (download && loras_out));
+    const bool loras_gone  = loras_out && (loras || (download && models_out));
     if (models_gone || loras_gone) {
         const std::string & drive = models_gone ? on.models : on.loras;
         const std::string   what  = on.models == on.loras ? "the models and LoRAs" : models_gone ? "the models" : "the LoRAs";
@@ -3162,7 +3165,8 @@ int main(int, char **) {
         DownloaderConfig dl;
         dl.models_dir         = models_dir();
         dl.loras_dir          = loras_dir();
-        dl.roots_there        = g_models_there && g_loras_there;
+        dl.roots_there        = g_models_there;
+        dl.loras_there        = g_loras_there;
         dl.upscalers_dir      = kUpscalers;
         dl.presets_dir        = kPresets;
         dl.queue_file         = std::string(kDir) + "/downloads.json";
