@@ -580,7 +580,7 @@ says so, for example "Not enough space on the console: it needs 7.3 GB, 5.1 GB a
   the models and the LoRAs are now. `presets` is `/data/PS5SD/presets`.
 - `usb` lists the USB drives that are plugged in (`/mnt/usb0` to `/mnt/usb7`).
 - `drives` lists every place the models and LoRAs can be: the console (`/data`), extended storage that is
-  mounted (`/mnt/ext0`, `/mnt/ext1`: the M.2 SSD, or a USB drive the PS5 formatted as extended storage) and
+  mounted (`/mnt/ext1`: the M.2 SSD; `/mnt/ext0`: a USB drive the PS5 formatted as extended storage) and
   the USB drives. `kind` is `console`, `extended` or `usb`. `has` lists the folders in `PS5SD` on that
   drive that hold a file: `models`, `loras`, `presets`. On the drive the models or LoRAs are on, that is
   the folder in use; on another drive, it is a copy (or what a move left there).
@@ -623,7 +623,8 @@ the models, so the LoRAs can be on a USB drive while the models stay where they 
 - During a move, model switches, downloads, uploads to `models` and `loras`, and changes to models and
   LoRAs (delete, info, preview, lookup) answer `409` `conflict`.
 - Measured on the console: 152.7 GB moved to the M.2 in about 12 minutes (150 to 300 MB/s); about 85 MB/s
-  go to `/data`.
+  go to `/data`. A USB drive the PS5 formatted as extended storage (`ext0`) takes and gives about 72 MB/s:
+  17.8 GB of LoRAs in about 4 minutes.
 
 #### Copying them to a drive, and loading them back
 

@@ -1982,3 +1982,50 @@ fourth request of a session:
 - The LoRA check lets this run through ("LoRAs of up to 0.7 GB together fit"), and it then fails after the
   model has loaded. Whether it runs depends on how the pool is cut up, so the limit of 0.7 GB is too high for a
   fresh start at 1024x1024. Not fixed in 1.11.0.
+
+## A backup on a USB drive (2026-12-05)
+
+A local build of the change before the version was set (eboot.bin `b1510141`), started over 1.11.0 and its
+state: the models and LoRAs on the M.2 (`ext1`), Krea 2 Turbo loaded. The USB drive was formatted by the PS5
+as extended storage that day. It came up at `/mnt/ext0` with 459.2 GB free, and `/mnt/usb0` to `usb7` stayed
+empty mount points. The app listed it as `ext0`, kind `extended`. A test LoRA of 20 MiB and two test presets
+were added for the runs and removed afterwards.
+
+| Run | Files | Copied | Skipped | Time | Rate |
+|---|---|---|---|---|---|
+| Copy: LoRAs and presets, ext1 to ext0 | 208 | 17.76 GB | 0 | 245.6 s | 72 MB/s |
+| The same copy again, with one new preset | 209 | 9.4 MB | 61 | 0.4 s | |
+| Load back, after deleting the test LoRA and a test preset | 209 | 21.0 MB | 207 | 0.1 s | |
+| Copy of the models, cancelled after 26 s | 0 of 45 | 1.69 GB | 0 | 26 s | 65 MB/s |
+| Move: LoRAs, ext1 to ext0, onto that copy | 177 | 9.4 MB | 61 | 5.5 s | |
+| Move: LoRAs, ext0 back to ext1 | 177 | 17.76 GB | 0 | 240.4 s | 74 MB/s |
+| Move: LoRAs, ext1 to ext0 (no copy there), from the web UI | 177 | 17.76 GB | 0 | 248.3 s | 72 MB/s |
+| Move: LoRAs, ext0 back to ext1, from the web UI | 177 | 17.76 GB | 0 | 240.2 s | 74 MB/s |
+
+- After the first copy both drives held the same number of files with the same total size, and no `.part`.
+  The test LoRA, a preset and an info file were the same byte for byte.
+- During the first copy, a 512x512 image of Krea 2 in 8 steps took 36.6 s. An upload to `loras`, a download
+  and a LoRA delete were refused (409): "the LoRAs and presets are being copied to ext0; try again when the
+  copy is done".
+- The load back brought the test LoRA (the same byte for byte) and the deleted test preset back. A test
+  preset that was changed on the console after the copy kept its change.
+- The cancel: `state` `cancelled`, and the `.part` of the first file (2.5 GB) was removed. Its empty folder
+  stayed.
+- During a copy, a move, a second copy and a load were refused (409): "the models are being copied; try again
+  when that is done". A switch to SDXS-512 went through in 2.5 s.
+- Refused with 400: a copy to `usb0` and a load from `usb3` (nothing is mounted there), the LoRAs to `ext1`
+  where they are, `what` with `gallery` or empty, a load from `ext1` and from the console (no copy there),
+  the drive `nas`, and a body without `to`.
+- After the move to ext0, `storage.txt` held `ext1` and `ext0`, the library listed 62 LoRAs from ext0, and
+  sd-server started with `--lora-model-dir /mnt/ext0/PS5SD/loras`. A 512x512 image with Famegrid Spice
+  (Krea 2, 1.56 GB) at 0.8 took 36.5 s, and it differed from the same seed without the LoRA. After the move
+  back, `storage.txt` held `ext1` again, and Krea 2 loaded.
+- ext0 took and gave about 72 MB/s, a third of the M.2's rate. The web UI's estimate used 210 MB/s for any
+  extended storage and said 85 s for 17.8 GB. It now uses 72 MB/s for ext0, also when the files come from it.
+- The web UI during a move, since 1.9.0: the move unloads the model through a switch, and the page took that
+  for a failed switch. It said "Could not load Krea 2 Turbo (Q4_K_M). No model is loaded now;
+  /data/PS5SD/app.log says why.", went to Models, and the Create tab said "Download a model or pick one under
+  Models". Fixed: the page asks whether a move runs, says that the model loads again when it is done, and
+  stays where it is. Checked with the fixed page on the last two moves: no such message, no jump, also after
+  a reload during the move, and Generate says that no images can be made during the move.
+- Not tested: an exFAT stick (`usb0` to `usb7`), FAT32, and a drive unplugged while it copies.

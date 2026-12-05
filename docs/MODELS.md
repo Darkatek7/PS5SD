@@ -848,8 +848,8 @@ If a model does not load, the server goes back to the last one that worked. The 
 ## Models on another drive
 
 The console's own storage fills up fast: the catalog alone is over 100 GB. The models and the LoRAs can
-live on the PS5's extended storage (the M.2 SSD, `/mnt/ext1` or `/mnt/ext0`) or on a USB drive
-(`/mnt/usb0` to `usb7`, exFAT) instead.
+live on the PS5's extended storage (the M.2 SSD at `/mnt/ext1`, or a USB drive the PS5 formatted as
+extended storage at `/mnt/ext0`) or on a USB drive (`/mnt/usb0` to `usb7`, exFAT) instead.
 
 1. In Settings, under **Storage**, **Models and LoRAs** says where they are.
 2. Each other drive has the boxes **Models** and **LoRAs**, each with its size, and **Move here**. Both are
@@ -878,8 +878,9 @@ live on the PS5's extended storage (the M.2 SSD, `/mnt/ext1` or `/mnt/ext0`) or 
 
 Measured on the console: the title reads models from the M.2 as fast as from its own storage (about
 1.7 GB/s; SD-Turbo loaded in 1.1 s). The copy goes through ftpsrv: 152.7 GB of models and LoRAs moved to
-the M.2 in about 12 minutes (150 to 300 MB/s), and about 85 MB/s go back to the console. A move to a USB
-drive has not been measured. A USB stick is much slower to read from: SDXS
+the M.2 in about 12 minutes (150 to 300 MB/s), and about 85 MB/s go back to the console. A USB drive the PS5
+formatted as extended storage (`ext0`) takes and gives about 72 MB/s: 17.8 GB of LoRAs in about 4 minutes. An
+exFAT stick has not been measured. A USB stick is much slower to read from: SDXS
 (683 MB) was read in 7.5 s (about 90 MB/s), so a 7 GB SDXL checkpoint needs over a minute just to read.
 The weights are read at the first image after a switch, not at the switch itself.
 
@@ -904,6 +905,8 @@ a USB drive brings them back without downloading them again.
   deleted. The drive then holds the only copy.
 - A failure or **Cancel** stops it; the files copied so far stay.
 - The drive must be exFAT for models of 4 GB or more, as for a move.
+- A drive the PS5 formatted as extended storage (`ext0`) works too: 17.8 GB of LoRAs took about 4 minutes. A
+  PC cannot read such a drive; it can read an exFAT one.
 
 ### A preset with a file on a drive
 
