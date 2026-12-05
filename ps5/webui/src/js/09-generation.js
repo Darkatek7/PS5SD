@@ -24,6 +24,7 @@
 
   function generate() {
     if (st.sw) { toast('The model is switching. Try again in a moment.'); return; }
+    if (st.mdl && st.mdl.standby && moveHolds()) { toast('No images can be made during the move. The model loads again when it is done.'); return; }
     if (st.mdl && st.mdl.standby) { toast('No model is loaded. Pick or download one first.'); setView('models'); return; }
     if (st.mode === 'edit' && !st.init) { status('Pick a start image first, or press Edit on an image of the gallery.', true); return; }
     if (st.mode === 'guide' && !st.cn) { status('Pick a guide image first, or press Guide on an image of the gallery.', true); return; }

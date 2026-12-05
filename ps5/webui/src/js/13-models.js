@@ -84,8 +84,11 @@
     if (data.switching && !st.sw && data.active) beginSwitch(data.active, '', false);
     if (data.standby && !st.sw && !st.sbSeen) {
       st.sbSeen = true;
-      setView('models');
-      toast('No model is loaded yet. Download one here, or press Use on one you have.', 7000);
+      moveUnloads(function (moving) {
+        if (moving) return;   // the model comes back when the move is done
+        setView('models');
+        toast('No model is loaded yet. Download one here, or press Use on one you have.', 7000);
+      });
     }
     if (!data.standby) st.sbSeen = false;
     drawModels();

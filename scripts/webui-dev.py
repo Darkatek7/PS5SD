@@ -385,6 +385,7 @@ class MockModels:
         self.loaded = "sdxl-base"
         self.until = 0.0
         self.standby = False
+        self.moving = None       # a callable: a move of MockStorage holds the model unloaded
         self.load_error = None
         # the info files that exist from the start, as GET models/info answers them (model_path -> fields)
         self.info = {"stable-diffusion-xl-base-1.0-Q8_0.gguf": self._found("stable-diffusion-xl-base-1.0-Q8_0.gguf", True)}
@@ -526,8 +527,9 @@ class MockModels:
                 if i.get("lookup"):
                     m["lookup"] = i["lookup"]
             models.append(m)
-        return {"active": self.active, "loaded": "" if self.until else self.loaded,
-                "switching": bool(self.until), "standby": self.standby and not self.until,
+        moving = self.moving is not None and self.moving()
+        return {"active": self.active, "loaded": "" if self.until or moving else self.loaded,
+                "switching": bool(self.until), "standby": (self.standby or moving) and not self.until,
                 "load_error": self.load_error, "models": models}
 
     def _sync_catalog(self, mid, gone):
@@ -1197,6 +1199,12 @@ class MockStorage:
             return out
         j.update(end_state="done", ended=j["t0"] + self.MV_PREPARE + self.MV_COPY + self.MV_DELETE, bytes_done=total)
         return self._move_state()
+
+    def unloads(self):
+        """A move runs: the app holds the model unloaded until it ends (GET models answers standby)."""
+        with self.lock:
+            return self.mv is not None and self.mv["mode"] == "move" and \
+                self._move_state()["state"] in ("preparing", "copying", "deleting")
 
     def _kind_on(self, kind):
         on = self.on[kind]
@@ -2194,6 +2202,8 @@ if __name__ == "__main__":
     if a.mock_downloads or a.mock_models:
         Handler.models = MockModels(Handler.mock)
         Handler.loras = MockLoras()
+        if Handler.storage is not None:
+            Handler.models.moving = Handler.storage.unloads
     if a.mock_prompts or Handler.models:
         Handler.prompts = MockPrompts()
     if a.mock_promptbooks or Handler.models:

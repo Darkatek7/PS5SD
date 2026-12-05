@@ -12,10 +12,12 @@
   // copies the files that are missing back. Presets always live on the console: they are copied, never moved. The
   // three are one job at a time, and GET and DELETE storage/move follow and stop whichever runs (its mode says
   // which; none: a move). Such an app tells with has in each drive which kinds that drive holds.
-  // bytes a second through ftpsrv, by the kind of drive they go to, only for the time in the question
-  // (docs/CONSOLE.md, 2026-11-29: 152.7 GB to the M.2 at 212 MB/s on average, 84 MB/s to /data).
-  // A USB drive is not measured.
-  var MOVE_RATE = { extended: 210e6, console: 85e6 };
+  // bytes a second through ftpsrv, by the drive they go to, only for the time in the question (docs/CONSOLE.md,
+  // 2026-11-29: 152.7 GB to the M.2 (ext1) at 212 MB/s on average, 84 MB/s to /data; 2026-12-05: a USB drive the
+  // PS5 formatted as extended storage (ext0) took 72 MB/s, and gave 74 MB/s). A USB stick (usb0 to usb7) is not
+  // measured: it depends on the stick.
+  var MOVE_RATE = { ext1: 210e6, ext0: 72e6, console: 85e6 };
+  var READ_RATE = { ext0: 72e6 };   // a drive that is slower to read from than the drive the files go to
   var MOVE_ROOM = 1e9;    // a drive needs this much free beyond the files
   var mv = {
     ok: null,        // the route exists (null = not asked yet)
@@ -32,6 +34,8 @@
   var MOVE_KINDS = ['models', 'loras', 'presets'];
 
   function moveRunning(d) { return !!d && (d.state === 'preparing' || d.state === 'copying' || d.state === 'deleting'); }
+  // A move (not a copy or a load) runs: it holds the model unloaded until its end. d: mv.data when left out.
+  function moveHolds(d) { d = arguments.length ? d : mv.data; return moveRunning(d) && moveMode(d) === 'move'; }
 
   // A newer app that has the move: models_on and drives are in the storage answer.
   function moveOn() {
@@ -176,6 +180,18 @@
     }, 8000);
   }
 
+  // cb(true) when a move runs now: it unloads the model on purpose and loads it again at its end, so no model
+  // is no failure then (13-models.js, 14-presets.js). The page's own state, else the app's answer: the move
+  // may come from another page or the API.
+  function moveUnloads(cb) {
+    if (moveHolds(mv.data) || mv.ok === false) { cb(moveHolds(mv.data)); return; }
+    req('GET', APP + '/storage/move', null, function (code, data) {
+      if (code === 200 && data && typeof data.state === 'string') { setMove(data); cb(moveHolds(data)); return; }
+      if (absent(code)) mv.ok = false;
+      cb(false);
+    }, 8000);
+  }
+
   function movePoll() {
     req('GET', APP + '/storage/move', null, function (code, data) {
       if (code === 200 && data) { setMove(data); return; }
@@ -219,7 +235,7 @@
         loadCatalog();
       }
     }
-    if (run !== wasRun) drawStorage(); else { drawMoveBox(); drawMoveBanner(); }
+    if (run !== wasRun) { drawStorage(); drawCurrent(); } else { drawMoveBox(); drawMoveBanner(); }
   }
 
   // ---- start and stop
@@ -258,8 +274,13 @@
   }
 
   // 'This takes about 3 minutes (about 85 MB/s).'
-  function timeLine(id, need) {
-    var to = storDrive(id), rate = to ? MOVE_RATE[to.kind] : 0;
+  // from: the drives the files come from; the slowest of them and id sets the pace.
+  function timeLine(id, need, from) {
+    var rate = MOVE_RATE[id] || 0;
+    for (var i = 0; from && i < from.length; i++) {
+      if (from[i].indexOf('usb') === 0) rate = 0;
+      else if (READ_RATE[from[i]]) rate = Math.min(rate, READ_RATE[from[i]]);
+    }
     return rate ? 'This takes about ' + spanText(need / rate) + ' (about ' + Math.round(rate / 1e6) + ' MB/s).'
       : 'How long it takes depends on the drive: a USB drive is much slower than the M.2 SSD.';
   }
@@ -288,7 +309,7 @@
     }
     lines.push('Moves ' + from.join(', ') + '.');
     if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
-    lines.push(timeLine(id, need));
+    lines.push(timeLine(id, need, srcs));
     lines.push('No images can be made while they move. The model is unloaded and loads again afterwards.');
     lines.push('If the move stops, the files stay where they are.');
     openMoveDlg(id, ask, title, lines, 'Move');
@@ -319,7 +340,7 @@
       lines.push('The drive ' + g.drive + ' is not there, so ' + whatPhrase(g.kinds) + ' are not copied.');
     });
     if (typeof free === 'number') lines.push('Free on ' + driveShort(id) + ': ' + bytes(free) + '.');
-    lines.push(timeLine(id, movedBytes(here)));
+    lines.push(timeLine(id, movedBytes(here), byDrive(d, here).map(function (g) { return g.drive; })));
     lines.push('Nothing on the console changes. Images can be made meanwhile; downloads and uploads cannot start until it is done.');
     lines.push('Files of 16 MB or more that are on ' + driveShort(id) + ' already with the same size are skipped.');
     openMoveDlg(id, { mode: 'copy', what: here }, 'Copy ' + whatPhrase(here) + ' to ' + driveName(id) + '?', lines, 'Copy');

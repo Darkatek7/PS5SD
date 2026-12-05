@@ -476,8 +476,13 @@
     } else {
       var back = data.loaded ? findModel(data.loaded) : null;
       var why = data.load_error && data.load_error.id === sw.id ? data.load_error.message : '';
-      toast((why || 'Could not load ' + sw.name + '.') + ' ' + (data.loaded ? 'Back on ' + (back ? titleOf(back) : data.loaded) + '.'
-        : why ? 'No model is loaded now.' : 'No model is loaded now; /data/PS5SD/app.log says why.'), why ? 14000 : 7000);
+      var say = function () {
+        toast((why || 'Could not load ' + sw.name + '.') + ' ' + (data.loaded ? 'Back on ' + (back ? titleOf(back) : data.loaded) + '.'
+          : why ? 'No model is loaded now.' : 'No model is loaded now; /data/PS5SD/app.log says why.'), why ? 14000 : 7000);
+      };
+      // a move unloads the model through the same switch, and loads it again at its end (22g-move-models.js)
+      if (!why && !data.loaded) moveUnloads(function (moving) { if (!moving) say(); });
+      else say();
     }
     loadInfo();
   }
@@ -486,14 +491,15 @@
   function drawCurrent() {
     var sw = st.sw;
     var standby = !sw && !!(st.mdl && st.mdl.standby);
-    var label = sw ? 'Switching to ' + sw.name + '…' : standby ? 'No model loaded' : st.label;
+    var moving = standby && moveHolds();   // a move unloaded it on purpose (22g-move-models.js)
+    var label = sw ? 'Switching to ' + sw.name + '…' : moving ? 'No model loaded during the move' : standby ? 'No model loaded' : st.label;
     if (label) {
       text($('cm-name'), label);
       text($('model'), label);
     }
     $('cm-change').disabled = st.app === false;
     show('cm-bar', !!sw);
-    if (standby) text($('cm-sub'), 'Download a model or pick one under Models, then press Use.');
+    if (standby) text($('cm-sub'), moving ? 'It loads again when the move is done.' : 'Download a model or pick one under Models, then press Use.');
     show('cm-sub', !!sw || standby);
     show('swbox', !!sw);
     if (sw) text($('swtext'), 'Switching to ' + sw.name + '…');
