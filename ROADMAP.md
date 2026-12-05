@@ -879,9 +879,18 @@ loaded already.
 - [ ] **A fuller Civitai page** ([issue 26](https://github.com/Darkatek7/PS5SD/issues/26), optional): a model's
   page in the web UI with all its versions, files and pictures, from the search and from Info.
 
-- [ ] **Fix faces** (ADetailer): sd.cpp's detail pass smeared the faces on the console, or turned them into
-  blocks of pixels (CONSOLE.md, 2026-11-19). Find out why (the Vulkan backend, the VAE's tiles, the crop's
-  inpainting) before a face detector goes into the catalog.
+- [ ] **Fix faces** (ADetailer, [issue 31](https://github.com/Darkatek7/PS5SD/issues/31)): sd.cpp's detail
+  pass smeared the faces on the console, or turned them into blocks of pixels (CONSOLE.md, 2026-11-19). Find
+  out why (the Vulkan backend, the VAE's tiles, the crop's inpainting) before a face detector goes into the
+  catalog. Issue 31 says that inpainting the face by hand at a strength of 0.5 works on the console, so a
+  crop around each face, redrawn with the normal inpainting and pasted back with a soft edge, may do it.
+- [ ] **Civitai favorites** ([issue 32](https://github.com/Darkatek7/PS5SD/issues/32)): the models of the
+  account behind the Civitai token, in **Get more**, with the filters and the download of the normal search.
+  Civitai's `GET /api/v1/models?favorites=true` needs the token, which the page never sees, so the app asks
+  Civitai for the page. Check first that these favorites are the models liked on the site.
+- [ ] **More model sources** ([issue 33](https://github.com/Darkatek7/PS5SD/issues/33), research): CivArchive
+  lists a file's sources by its sha256, but has no documented API; PixAI and SeaArt have no known public
+  download. A sha256 check of each download is worth doing on its own.
 - [ ] **Image to text** ([issue 14](https://github.com/Darkatek7/PS5SD/issues/14)): a description or a prompt
   from a picture, with a button that writes it into the image's metadata and one that copies it. It is the
   second use of the text engine of 1.11.0. Qwen3-VL 4B, which FLUX.3 Klein and Krea 2 already load as their
