@@ -866,6 +866,9 @@ extended storage at `/mnt/ext0`) or on a USB drive (`/mnt/usb0` to `usb7`, exFAT
   The page then names both places, and each drive offers what is not on it yet.
 - A failure or **Cancel** leaves everything where it was. The files copied so far stay on the drive, and
   the next move skips them.
+- A file of the same name that is on the drive already is copied over, unless it has the same bytes. The
+  move reads both to find out, since it deletes the old copy afterwards. Before 1.12.1 the same size was
+  enough, so an older file of the same name and size stayed and the newer one was deleted.
 - Moving back works the same way: **Move here** on the console.
 - The folders on the drive are `PS5SD/models` and `PS5SD/loras`. Files you put there yourself (over FTP, or
   from a PC) are in the library like the others.
@@ -898,11 +901,11 @@ a USB drive brings them back without downloading them again.
    there already is never overwritten.
 
 - Copy again after changes: large files that are on the drive already with the same size are skipped, so
-  only new ones and the small files (info, pictures, presets) are copied. A file deleted on the console
-  stays in the copy.
+  only new ones and the small files (info, pictures, presets) are copied. A large file that changed but kept
+  its size is not copied again. A file deleted on the console stays in the copy.
 - To use the copy where it is instead, press **Move here** on that drive. That is a move: the large files
-  are there already and are skipped, the small ones are copied again, and then the files on the console are
-  deleted. The drive then holds the only copy.
+  there are read and compared with the ones on the console, and skipped when they are the same. The small
+  ones are copied again, and then the files on the console are deleted. The drive then holds the only copy.
 - A failure or **Cancel** stops it; the files copied so far stay.
 - The drive must be exFAT for models of 4 GB or more, as for a move.
 - A drive the PS5 formatted as extended storage (`ext0`) works too: 17.8 GB of LoRAs took about 4 minutes. A

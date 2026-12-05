@@ -387,19 +387,23 @@ void test_skip_and_overwrite() {
     Env e("skip");
     write(e.from_models / "a.gguf", bytes_of('a', 100));
     write(e.from_models / "b.gguf", bytes_of('b', 200));
+    write(e.from_models / "c.gguf", bytes_of('c', 80));
     write(e.from_loras / "l.safetensors", bytes_of('l', 50));
-    write(e.to_models / "a.gguf", bytes_of('S', 100));  // the same size: kept as it is
+    write(e.to_models / "a.gguf", bytes_of('S', 100));  // the same size, other bytes: copied over
     write(e.to_models / "b.gguf", bytes_of('O', 10));   // another size: replaced
+    write(e.to_models / "c.gguf", bytes_of('c', 80));   // the same bytes: skipped
     ModelMover mover(e.hooks(), 0);
     check(e.run(mover), "runs");
     const MoveState s = mover.state();
-    check(s.state == "done" && s.files_total == 3 && s.files_done == 3 && s.skipped == 1 && s.bytes_total == 250 &&
-              s.bytes_done == 250,
+    // a.gguf is read (100), then copied (100); c.gguf is only read (80)
+    check(s.state == "done" && s.files_total == 4 && s.files_done == 4 && s.skipped == 1 && s.bytes_total == 530 &&
+              s.bytes_done == 530,
           "counts: " + move_state_json(s));
-    check(read(e.to_models / "a.gguf") == bytes_of('S', 100), "the same-size file was skipped");
+    check(read(e.to_models / "a.gguf") == bytes_of('a', 100), "the same-size file with other bytes was copied over");
     check(read(e.to_models / "b.gguf") == bytes_of('b', 200) && read(e.to_loras / "l.safetensors") == bytes_of('l', 50),
           "the other-size file was overwritten");
-    check(e.puts == 2, "two puts: " + std::to_string(e.puts.load()));
+    check(read(e.to_models / "c.gguf") == bytes_of('c', 80), "the same file stays");
+    check(e.puts == 3, "three puts: " + std::to_string(e.puts.load()));
     check(files_under(e.from_models) == 0 && files_under(e.from_loras) == 0, "the skipped source is deleted too");
 }
 
@@ -408,14 +412,79 @@ void test_small_files_copied_again() {
     const std::string big(static_cast<size_t>(kMoveSkipMin), 'B');
     write(e.from_models / "big.gguf", big);
     write(e.from_models / "big.json", bytes_of('n', 40));   // an info file whose notes changed
-    write(e.to_models / "big.gguf", std::string(big.size(), 'S'));  // a copy of an earlier run: kept
-    write(e.to_models / "big.json", bytes_of('o', 40));             // the same length, old notes: copied again
+    write(e.to_models / "big.gguf", big);                    // a copy of an earlier run: kept
+    write(e.to_models / "big.json", bytes_of('o', 40));      // the same length, old notes: copied again
     ModelMover mover(e.hooks());
     check(e.run(mover), "runs");
     const MoveState s = mover.state();
-    check(s.state == "done" && s.skipped == 1 && s.bytes_total == 40, "only the large file is skipped: " + move_state_json(s));
+    check(s.state == "done" && s.skipped == 1 && s.bytes_total == kMoveSkipMin + 40 && e.puts == 1,
+          "only the large file is skipped, after it was read: " + move_state_json(s));
     check(read(e.to_models / "big.json") == bytes_of('n', 40), "the small file was copied again");
-    check(read(e.to_models / "big.gguf") == std::string(big.size(), 'S'), "the large same-size file was skipped");
+    check(read(e.to_models / "big.gguf") == big, "the large same file was skipped");
+}
+
+// A move deletes the source, so a large file of the same name and size on the drive counts only with the same
+// bytes (an old copy of a file that changed since: one byte is enough). A copy keeps the size rule: it deletes
+// nothing.
+void test_same_size_other_bytes() {
+    const size_t      n   = static_cast<size_t>(kMoveSkipMin) + 4096;
+    const std::string now(n, 'x');
+    std::string       old = now;
+    old[kMoveBlock + 12345] = 'y';  // in the second block
+
+    Env e("samesize");
+    write(e.from_loras / "style.safetensors", now);
+    write(e.to_loras / "style.safetensors", old);
+    write(e.from_loras / "same.safetensors", now);
+    write(e.to_loras / "same.safetensors", now);
+    ModelMover mover(e.hooks());
+    check(e.run(mover), "runs");
+    MoveState s = mover.state();
+    check(s.state == "done" && s.skipped == 1 && e.puts == 1 && e.commits == 1, "one copied, one skipped: " + move_state_json(s));
+    check(read(e.to_loras / "style.safetensors") == now, "the source's bytes are on the drive");
+    check(read(e.to_loras / "same.safetensors") == now, "the same file stays");
+    check(files_under(e.from_loras) == 0, "the sources go after the commit");
+    // both read in full (same: n; style: two blocks until the difference), style copied too
+    check(s.bytes_total == s.bytes_done && s.bytes_done == n + 2 * kMoveBlock + n,
+          "the bytes read and copied: " + move_state_json(s));
+    check(!has_part(e.base), "no .part");
+
+    // the compare itself: one byte, a file that is not there, a stop
+    const std::string pa = (e.base / "a.bin").string(), pb = (e.base / "b.bin").string();
+    write(pa, now);
+    write(pb, old);
+    std::atomic<bool> stop{ false };
+    uint64_t          seen = 0;
+    auto              count = [&](uint64_t k) { seen += k; };
+    check(mm_compare_files(pa, pa, stop, count) == MmCompare::Same && seen == n, "a file is the same as itself, all read");
+    seen = 0;
+    check(mm_compare_files(pa, pb, stop, count) == MmCompare::Different && seen == 2 * kMoveBlock,
+          "one byte differs, found in the second block: " + std::to_string(seen));
+    check(mm_compare_files(pa, (e.base / "none.bin").string(), stop, count) == MmCompare::Different &&
+              mm_compare_files((e.base / "none.bin").string(), pa, stop, count) == MmCompare::Different,
+          "a file that is not there differs");
+    write(e.base / "empty1.bin", "");
+    write(e.base / "empty2.bin", "");
+    check(mm_compare_files((e.base / "empty1.bin").string(), (e.base / "empty2.bin").string(), stop, count) == MmCompare::Same,
+          "two empty files are the same");
+    seen = 0;
+    check(mm_compare_files(pa, pa, stop, [&](uint64_t k) {
+              seen += k;
+              stop = true;
+          }) == MmCompare::Stopped &&
+              seen == kMoveBlock,
+          "a stop ends it after the block: " + std::to_string(seen));
+
+    // a copy (a backup) skips by the size: the sources stay
+    Env e3("samesize-copy");
+    write(e3.from_loras / "style.safetensors", now);
+    write(e3.to_loras / "style.safetensors", old);
+    e3.roots.mode = "copy";
+    ModelMover m3(e3.hooks());
+    check(e3.run(m3), "runs (copy)");
+    s = m3.state();
+    check(s.state == "done" && s.skipped == 1 && e3.puts == 0 && s.bytes_total == 0, "the copy skips it: " + move_state_json(s));
+    check(read(e3.from_loras / "style.safetensors") == now, "the source stays");
 }
 
 void test_space() {
@@ -474,12 +543,12 @@ void test_failing_sink() {
     check(e.enter == 1 && e.leave == 1, "standby left");
     check(e.puts == 2, "stopped at the second put");
 
-    // the next run, with a good sink: the first file is skipped
+    // the next run, with a good sink: the first file is read (100), found the same and skipped
     e.put_hook = nullptr;
     check(e.run(mover), "second run");
     s = mover.state();
-    check(s.state == "done" && s.skipped == 1 && s.files_total == 3 && s.files_done == 3 && s.bytes_total == 500 &&
-              s.bytes_done == 500 && s.error.empty(),
+    check(s.state == "done" && s.skipped == 1 && s.files_total == 3 && s.files_done == 3 && s.bytes_total == 600 &&
+              s.bytes_done == 600 && s.error.empty(),
           "done: " + move_state_json(s));
     check(e.commits == 1 && e.puts == 4 && e.enter == 2 && e.leave == 2, "commit once, standby again");
     check(read(e.to_models / "b.gguf") == bytes_of('b', 200) && read(e.to_loras / "c.safetensors") == bytes_of('c', 300) &&
@@ -1363,6 +1432,7 @@ int main() {
     test_full_move();
     test_skip_and_overwrite();
     test_small_files_copied_again();
+    test_same_size_other_bytes();
     test_space();
     test_failing_sink();
     test_vanishing_source();

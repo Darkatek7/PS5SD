@@ -605,10 +605,15 @@ the models, so the LoRAs can be on a USB drive while the models stay where they 
 5. deletes the old copies (`deleting`), and empty folders,
 6. loads the model again, from its new place (`done`).
 
-- A file of 16 MiB or more that is on the drive already with the same size is not copied again (`skipped`);
-  smaller files (info, pictures) are always copied. `bytes_total` counts only the files to copy.
+- A file of 16 MiB or more that is on the drive already with the same size is read and compared with the
+  one that moves, since that one is deleted afterwards. With the same bytes it is not copied again
+  (`skipped`). With other bytes, the one that moves is copied over it. Smaller files (info, pictures) are
+  always copied. `bytes_total` counts the files to copy and the ones to compare; a file that differs counts
+  with what was read of it, and then with its copy.
+- Before 1.12.1 the same size was enough: a file of the same name and size with other bytes stayed on the
+  drive, and the one that moved was deleted.
 - A failure or a `DELETE` before step 4 leaves the models where they were (`failed` with `error`, or
-  `cancelled`). The files copied so far stay on the drive, and the next move skips them.
+  `cancelled`). The files copied so far stay on the drive, and the next move compares them and skips them.
 - Old copies that could not be deleted are named in `warning`.
 - `to` is `console`, `ext0`, `ext1` or `usb0` to `usb7`. A USB drive must be exFAT: FAT32 holds no file of
   4 GB or more, and the error says so.
@@ -635,6 +640,8 @@ using its folders.
 
 - A file of 16 MiB or more that is on the drive already with the same size is not copied again
   (`skipped`). Smaller files are always copied, so a changed preset is copied again.
+- A copy deletes nothing, so it does not compare the bytes: a large file that changed but kept its size
+  is not copied again.
 - A file that was deleted on the console stays in the copy.
 - `.part` files (a download that is not done) are not copied.
 - A folder that is on `to` already is left out: the LoRAs on `usb1` cannot be copied to `usb1`.
@@ -646,8 +653,9 @@ using its folders.
 - It never overwrites a file: one that is there already, whatever its size, is skipped.
 - Without `what` it loads each folder `from` has a copy of, apart from the ones that are in use on `from`.
 - To use a copy where it is instead, move to that drive (`POST storage/move` with `{"to": "usb1"}`). That
-  is a move: the large files there are skipped, the small ones are copied again, the app switches to the
-  drive, and the files on the console are deleted. The drive then holds the only copy.
+  is a move: the large files there are compared and skipped when they are the same, the small ones are
+  copied again, the app switches to the drive, and the files on the console are deleted. The drive then
+  holds the only copy.
 
 For both:
 

@@ -420,7 +420,7 @@
     if (u.free >= need + MOVE_ROOM) return '';
     return 'This may not fit: ' + (here.length > 1 ? 'all of them need ' : whatPhrase(here) + ' need ') + bytes(need + MOVE_ROOM) +
       ' (the files and 1 GB more), ' + bytes(u.free) + ' are free. Files that are there already from ' +
-      (backupOn(stor.data) ? 'an earlier move or copy' : 'a move that stopped') + ' are not copied again.';
+      (backupOn(stor.data) ? 'an earlier move or copy' : 'a move that stopped') + ' are not copied again when they are the same.';
   }
 
   function drawWhere(id, label, o) {

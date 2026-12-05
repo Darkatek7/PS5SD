@@ -7,8 +7,10 @@
 // (the caller writes storage.txt and switches the app's folders), and only
 // then are the sources deleted. A move that fails or is stopped before the
 // commit leaves the sources as they were. The copies that are complete stay on
-// the destination, so the next run skips them (same name, same size) and goes
-// on from there.
+// the destination, so the next run skips them and goes on from there. A move
+// skips a file only when the one there has the same bytes: it reads both first,
+// since the source is deleted afterwards. A file of the same name and size with
+// other bytes (an old copy of a file that changed) is copied over.
 //
 // While files move, no model is loaded: the worker asks the caller to unload
 // it first (enter_standby) and to load it again at the end (leave_standby,
@@ -80,9 +82,10 @@ class MoveSink {
 };
 
 constexpr size_t kMoveBlock = 8u * 1024 * 1024;
-// A file on the destination with the source's size counts as copied (an earlier
-// move that stopped) only from this size on. A smaller one (an info file, a
-// preview) is copied again: it may have been changed in between, to the same length.
+// A file on the destination with the source's size may be skipped (an earlier
+// move that stopped, or a copy) only from this size on. A smaller one (an info
+// file, a preview) is copied again: it may have been changed in between, to the
+// same length. A copy skips such a file; a move compares its bytes first.
 constexpr uint64_t kMoveSkipMin = 16ull * 1024 * 1024;
 
 inline std::string mm_errno_text() {
@@ -156,6 +159,73 @@ inline bool mm_read_blocks(const std::string & src, const std::atomic<bool> & st
     }
     ::close(fd);
     return ok;
+}
+
+// Up to n bytes of fd from offset, fewer only at the end of the file; -1 when it cannot be read.
+inline ssize_t mm_pread_full(int fd, char * data, size_t n, off_t offset) {
+    size_t done = 0;
+    while (done < n) {
+        const ssize_t r = ::pread(fd, data + done, n - done, offset + static_cast<off_t>(done));
+        if (r < 0 && errno == EINTR) {
+            continue;
+        }
+        if (r < 0) {
+            return -1;
+        }
+        if (r == 0) {
+            break;
+        }
+        done += static_cast<size_t>(r);
+    }
+    return static_cast<ssize_t>(done);
+}
+
+enum class MmCompare { Same, Different, Stopped };
+
+// Whether files a and b hold the same bytes, read with pread in kMoveBlock
+// blocks of each. progress(n) after each block that is read, also the one that
+// differs. Different also when one of them cannot be read: the caller copies
+// then, and that copy says what is wrong. Stopped when stop is set (checked
+// before each block).
+inline MmCompare mm_compare_files(const std::string & a, const std::string & b, const std::atomic<bool> & stop,
+                                  const std::function<void(uint64_t)> & progress) {
+    const int fa = ::open(a.c_str(), O_RDONLY);
+    if (fa < 0) {
+        return MmCompare::Different;
+    }
+    const int fb = ::open(b.c_str(), O_RDONLY);
+    if (fb < 0) {
+        ::close(fa);
+        return MmCompare::Different;
+    }
+    std::vector<char> ba(kMoveBlock), bb(kMoveBlock);
+    off_t             offset = 0;
+    MmCompare         result = MmCompare::Different;
+    for (;;) {
+        if (stop) {
+            result = MmCompare::Stopped;
+            break;
+        }
+        const ssize_t na = mm_pread_full(fa, ba.data(), ba.size(), offset);
+        const ssize_t nb = na < 0 ? -1 : mm_pread_full(fb, bb.data(), bb.size(), offset);
+        if (na < 0 || nb < 0) {
+            break;
+        }
+        if (progress && na > 0) {
+            progress(static_cast<uint64_t>(na));
+        }
+        if (na != nb || std::memcmp(ba.data(), bb.data(), static_cast<size_t>(na)) != 0) {
+            break;
+        }
+        if (na == 0) {
+            result = MmCompare::Same;
+            break;
+        }
+        offset += na;
+    }
+    ::close(fa);
+    ::close(fb);
+    return result;
 }
 
 // Plain writes by the title itself (and what the tests use).
@@ -338,7 +408,9 @@ struct MoveState {
     std::string file;            // the one being copied, from its root: "models/diffusion_models/x.gguf"
     std::string error, warning;
     uint64_t    files_total = 0, files_done = 0, skipped = 0;
-    uint64_t    bytes_total = 0, bytes_done = 0;  // the bytes to copy, without the skipped files
+    uint64_t    bytes_total = 0, bytes_done = 0;  // the bytes to copy, without the skipped files. A move counts
+                                                  // the ones it compares too: a file that differs counts with
+                                                  // what was read of it, then with its copy
     double      seconds = 0;                      // since the start, frozen at the end
 };
 
@@ -731,6 +803,7 @@ class ModelMover {
         size_t      root = 0;
         uint64_t    size = 0;
         bool        skip = false;
+        bool        check = false;  // a move: there with the same size, so compared before it is skipped
     };
 
     MoveState snapshot_locked() const {
@@ -875,9 +948,13 @@ class ModelMover {
         for (Item & item : items) {
             item.dst = mm_trim_slash(roots.to[item.root]) + "/" + item.rel;
             uint64_t   have  = 0;
-            const bool there = sink->size(item.dst, have);
-            // a load back never overwrites; a move and a copy skip a large file of the same size
-            item.skip = restore ? there : item.size >= skip_min_ && there && have == item.size;
+            const bool there     = sink->size(item.dst, have);
+            const bool same_size = item.size >= skip_min_ && there && have == item.size;
+            // a load back never overwrites; a copy skips a large file of the same size. A move deletes the
+            // source afterwards, so it compares such a file first (in the copy loop) and copies it over if
+            // its bytes differ: the same size alone is no proof (an old copy of a file that changed).
+            item.skip  = restore ? there : !move && same_size;
+            item.check = move && same_size;
             if (item.skip) {
                 skipped++;
             } else {
@@ -900,7 +977,9 @@ class ModelMover {
         std::vector<std::string>               drive_ids, drive_paths;
         std::vector<uint64_t>                  drive_need;
         for (const Item & item : items) {
-            if (item.skip) {
+            // a file that is compared needs no room when it is the same; one that differs is replaced,
+            // so it needs its size only for a while (and a drive that is full then fails that copy)
+            if (item.skip || item.check) {
                 continue;
             }
             const std::string & path = per_root ? roots.to_paths[item.root] : roots.to_drive_path;
@@ -953,6 +1032,30 @@ class ModelMover {
                 // has nothing to take. A folder that is gone (a drive pulled) fails in copy_one.
                 std::lock_guard<std::mutex> lock(m_);
                 state_.bytes_total -= std::min(state_.bytes_total, item.size);
+            } else if (item.check) {
+                uint64_t        read_bytes = 0;
+                const MmCompare c          = mm_compare_files(item.src, item.dst, stop_, [&](uint64_t n) {
+                    read_bytes += n;
+                    count_bytes(n);
+                });
+                if (c == MmCompare::Stopped) {
+                    return Result::Cancelled;
+                }
+                if (c == MmCompare::Same) {
+                    std::lock_guard<std::mutex> lock(m_);
+                    state_.skipped++;
+                } else {
+                    // the same size, other bytes: the source's go over them, and its bytes count again
+                    std::printf("ps5sd: model move: %s on the drive has other bytes; copied over it\n", item.label.c_str());
+                    {
+                        std::lock_guard<std::mutex> lock(m_);
+                        state_.bytes_total += read_bytes;
+                    }
+                    const Result r = copy_one(*sink, item, roots, error);
+                    if (r != Result::Done) {
+                        return r;
+                    }
+                }
             } else if (!item.skip) {
                 const Result r = copy_one(*sink, item, roots, error);
                 if (r != Result::Done) {
@@ -1008,6 +1111,23 @@ class ModelMover {
         return Result::Done;
     }
 
+    // n more bytes copied or compared; the state goes out at most once a second.
+    void count_bytes(uint64_t n) {
+        bool due = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            state_.bytes_done += n;
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_emit_ >= std::chrono::seconds(1)) {
+                last_emit_ = now;
+                due        = true;
+            }
+        }
+        if (due) {
+            emit();
+        }
+    }
+
     // One file to the destination, and its size checked. Done, or Failed with
     // error, or Cancelled.
     Result copy_one(MoveSink & sink, const Item & item, const MoveRoots & roots, std::string & error) {
@@ -1025,19 +1145,7 @@ class ModelMover {
         uint64_t file_bytes = 0;
         auto     progress   = [&](uint64_t n) {
             file_bytes += n;
-            bool due = false;
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                state_.bytes_done += n;
-                const auto now = std::chrono::steady_clock::now();
-                if (now - last_emit_ >= std::chrono::seconds(1)) {
-                    last_emit_ = now;
-                    due        = true;
-                }
-            }
-            if (due) {
-                emit();
-            }
+            count_bytes(n);
         };
         std::string put_error;
         if (!sink.put(item.src, item.dst, stop_, progress, put_error)) {
