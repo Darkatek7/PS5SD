@@ -10,6 +10,8 @@ can rely on.
 
 ## Done
 
+- **1.12.0**: the models and LoRAs each on their own drive, and a backup of them and the presets on a USB
+  drive that is loaded back without overwriting a file ([issue 30](https://github.com/Darkatek7/PS5SD/issues/30)).
 - **1.11.0**: Enhance ([issue 27](https://github.com/Darkatek7/PS5SD/issues/27)): the text encoder of the loaded
   model writes a full prompt from a few words in about half a minute (Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein,
   Krea 2), and `POST /sdcpp/v1/txt_gen` gives the same engine to API clients.
@@ -847,26 +849,32 @@ loaded already.
   images between text jobs are as before, and the pool looks the same after them
   ([CONSOLE.md](docs/CONSOLE.md), 2026-11-30).
 
+## 1.12.0: what moves, and a backup on a USB drive ([issue 30](https://github.com/Darkatek7/PS5SD/issues/30)), done
+
+- [x] **Choose what moves**: the models and the LoRAs each have their own drive, and a move takes both or one
+  of them (`"what": ["loras"]`, boxes in Settings, Storage). So the LoRAs can go to a USB stick that is too
+  small for the models. `storage.txt` gets a second line for the LoRAs' drive, and a download waits for the
+  drive of its own kind.
+- [x] **A backup on a USB drive**: **Copy here** copies the models, LoRAs and presets to a drive and changes
+  nothing on the console (`POST storage/copy`); **Load from this drive** copies what is missing back and never
+  overwrites a file (`POST storage/restore`). So a wipe of `/data` does not take them, and presets, which never
+  move, have a copy too.
+- [x] **On the console**, on a USB drive the PS5 formatted as extended storage (`ext0`): 17.8 GB of LoRAs and
+  the presets copied in about 4 minutes (72 MB/s), a second copy skipped the large files and took under a
+  second, a load back brought only what was missing and kept a changed preset, and the LoRAs moved there and
+  back ([CONSOLE.md](docs/CONSOLE.md), 2026-12-05). The update from 1.11.0 kept the models and LoRAs on the M.2.
+- [x] **A move in the web UI**: the page no longer takes the model a move unloads for a failed switch, and
+  the time it gives fits the drive.
+
 ## 1.x, no version yet
 
 - [ ] **Enhance, the rest**: the TV says "Ready for prompts" while a text job runs; it should say that a
   prompt is being written. A KV cache, so that a long chat is not computed again for each token (0.5 tokens
   a second at 2048 tokens now). Qwen3 8B's own output head, for FLUX.2 Klein 9B. A small helper model for the
   models without a chat encoder (SDXL, Anima), if people ask for it.
-- [ ] **Choose what moves** ([issue 30](https://github.com/Darkatek7/PS5SD/issues/30)): the models and the
-  LoRAs each have their own drive, and a move takes both or one of them (`"what": ["loras"]`, boxes in
-  Settings, Storage). So the LoRAs can go to a USB stick that is too small for the models. A download waits
-  for the drive of its own kind.
-  `storage.txt` gets a second line for the LoRAs' drive. Built, with host tests and the page against the
-  mock; the run on the console is open (a LoRAs-only move to a USB drive and back, a start with that drive
-  unplugged, a FAT32 stick, an update from 1.11.0).
-- [ ] **A backup on a USB drive** (from [issue 30](https://github.com/Darkatek7/PS5SD/issues/30)): **Copy
-  here** copies the models, LoRAs and presets to a drive and changes nothing on the console
-  (`POST storage/copy`); **Load from this drive** copies what is missing back and never overwrites a file
-  (`POST storage/restore`). So a wipe of `/data` does not take them, and presets, which never move, have a
-  copy too. Built, with host tests and the page against the mock; the run on the console is open (a copy of
-  the LoRAs and presets to a USB stick, a second copy that skips the large files, a load back after files
-  were deleted, a cancel, a copy while an image is made).
+- [ ] **USB sticks** (from [issue 30](https://github.com/Darkatek7/PS5SD/issues/30)): a copy and a move on an
+  exFAT stick (`usb0` to `usb7`), the error for FAT32, and a drive unplugged while it copies. The run of 1.12.0
+  had only a drive the PS5 formatted as extended storage.
 - [ ] **A model's link in its preset**: the link a model came from in its preset, so a model that was
   deleted can be fetched again; today only the info file next to the model has it.
 - [ ] **Krea 2 with two LoRAs**: 0.70 GB of LoRAs at 1024x1024 fail with `out_of_memory` right after a start,
