@@ -867,8 +867,9 @@ extended storage at `/mnt/ext0`) or on a USB drive (`/mnt/usb0` to `usb7`, exFAT
 - A failure or **Cancel** leaves everything where it was. The files copied so far stay on the drive, and
   the next move skips them.
 - A file of the same name that is on the drive already is copied over, unless it has the same bytes. The
-  move reads both to find out, since it deletes the old copy afterwards. Before 1.12.1 the same size was
-  enough, so an older file of the same name and size stayed and the newer one was deleted.
+  move reads both to find out, since it deletes the old copy afterwards, so a move onto a copy takes about as
+  long as a copy: 17.8 GB of LoRAs onto a copy on `ext0` took about 4 minutes. Before 1.12.1 the same size
+  was enough, so an older file of the same name and size stayed and the newer one was deleted.
 - Moving back works the same way: **Move here** on the console.
 - The folders on the drive are `PS5SD/models` and `PS5SD/loras`. Files you put there yourself (over FTP, or
   from a PC) are in the library like the others.

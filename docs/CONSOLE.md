@@ -2029,3 +2029,28 @@ were added for the runs and removed afterwards.
   stays where it is. Checked with the fixed page on the last two moves: no such message, no jump, also after
   a reload during the move, and Generate says that no images can be made during the move.
 - Not tested: an exFAT stick (`usb0` to `usb7`), FAT32, and a drive unplugged while it copies.
+
+## A move onto a copy compares the files (2026-12-06)
+
+A local build of the fix before the version was set (eboot.bin `b4dc1a0f`, commit `7cf13ff`), started over
+1.12.0 and its state: the models and LoRAs on the M.2 (`ext1`), Krea 2 Turbo loaded, a copy of the presets on
+the USB drive the PS5 formatted as extended storage (`ext0`). A synthetic test LoRA of 24 MiB was added to
+the LoRAs in two versions, A and B, with the same size and other bytes. It was removed afterwards.
+
+| Run | Files | Compared, same | Copied | Time | Rate |
+|---|---|---|---|---|---|
+| Copy: LoRAs, ext1 to ext0, with test LoRA A | 177 | 0 | 17.77 GB | 251.0 s | 71 MB/s |
+| Then test LoRA B over A on ext1. Move: LoRAs, ext1 to ext0, onto that copy | 177 | 60 | the test LoRA and 116 small files | 244.5 s | 73 MB/s (read) |
+| Move: LoRAs, ext0 back to ext1 | 177 | 0 | 17.77 GB | 238.7 s | 74 MB/s |
+
+- This is the case 1.12.0 lost a file in: a large file on the drive with the same name and size as the one
+  that moves, and other bytes. 1.12.0 skipped it by its size and deleted the source, so ext0 would have kept
+  A and B would have been gone.
+- With the fix, the move read both. The 60 large LoRAs that were the same were skipped (`skipped` 60). The
+  test LoRA differed in its first 8 MiB block; the log said "loras/zz-ps5sd-movetest.safetensors on the
+  drive has other bytes; copied over it", and `bytes_total` grew by those 8 MiB. Afterwards ext0 held B
+  (the same SHA-256), and the LoRAs on ext1 were deleted.
+- The cost: 1.12.0 moved onto the same copy in 5.5 s. Reading the copy on ext0 runs at its rate, about
+  72 MB/s, so the move now takes about as long as a copy of the files would.
+- After the move back, ext1 held the same 176 LoRAs with the same total size as before the run, and Krea 2
+  was loaded again after each move.
