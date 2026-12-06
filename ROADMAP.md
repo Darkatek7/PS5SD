@@ -10,6 +10,8 @@ can rely on.
 
 ## Done
 
+- **1.12.1**: a move compares a file of the same name and size on the drive before it deletes the source;
+  1.12.0 kept the older file there and deleted the newer one.
 - **1.12.0**: the models and LoRAs each on their own drive, and a backup of them and the presets on a USB
   drive that is loaded back without overwriting a file ([issue 30](https://github.com/Darkatek7/PS5SD/issues/30)).
 - **1.11.0**: Enhance ([issue 27](https://github.com/Darkatek7/PS5SD/issues/27)): the text encoder of the loaded
