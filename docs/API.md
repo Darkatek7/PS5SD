@@ -1061,9 +1061,13 @@ The answer is a job, as for any `img_gen`: poll `GET /sdcpp/v1/jobs/<id>` for th
 
 ### Text from the text encoder
 
-Since 1.11.0. The text encoders of Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein and Krea 2 are whole language
-models (Qwen3 4B, Qwen3-VL 4B). `POST /sdcpp/v1/txt_gen` lets the one that is loaded write text, so it needs
-no model of its own and no more memory for weights. The web UI's **Enhance** uses it.
+Since 1.11.0. The text encoders of Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein, Krea 2, Ideogram 4.6 and MOSS-Image are
+whole language models (Qwen3 4B, Qwen3-VL 4B, Qwen3-VL 8B, Qwen3.5 9B). `POST /sdcpp/v1/txt_gen` lets the one
+that is loaded write text, so it needs no model of its own. A model with an output head of its own (FLUX.2 Klein
+9B's Qwen3 8B, Ideogram 4.6's Qwen3-VL 8B, MOSS-Image's Qwen3.5 9B) keeps that head loaded too; the models whose head is tied to the
+token embedding need no more weights than an image run. Qwen3.5's tokenizer comes as `tokenizer.json`
+(MOSS-Image's `--tokenizer`), which the text encoder already has for its image run. The web UI's **Enhance**
+uses it.
 
 ```sh
 curl http://<console>:7860/sdcpp/v1/txt_gen -H 'Content-Type: application/json' -d '{
@@ -1083,9 +1087,9 @@ curl http://<console>:7860/sdcpp/v1/txt_gen -H 'Content-Type: application/json' 
   ended its answer) or `length` (`max_tokens` reached). While it runs, `progress` counts the tokens. A cancel
   stops it before the next token.
 - `400` `invalid_request` for a bad body. `422` `llm_unavailable` when the loaded model cannot write text; the
-  message says why (SDXL has CLIP, not a language model; Qwen3 8B and Qwen3.5 9B have an output head that the
-  text encoder's file leaves out or that PS5SD does not load; Anima's Qwen3 0.6B Base is a base model, which
-  continues text and answers no chat). `503` `standby` when no model is loaded.
+  message says why (SDXL has CLIP, not a language model; a Qwen3 8B file that leaves its output head out; Anima's
+  Qwen3 0.6B Base is a base model, which continues text and answers no chat). `503` `standby` when no model is
+  loaded.
 - The messages and `max_tokens` together may be at most 2048 tokens. A job with more fails with
   `invalid_request`.
 - `GET /sdcpp/v1/capabilities` has `"text_generation": {"available", "llm": {"arch", "name", "size",
@@ -1096,7 +1100,8 @@ curl http://<console>:7860/sdcpp/v1/txt_gen -H 'Content-Type: application/json' 
   `max_tokens` together stay under 256 tokens. The whole chat is computed again for each token, so a long one
   is slower: 1.7 tokens a second at 576 tokens, 0.9 at 1088, 0.5 at 2048
   ([CONSOLE.md](CONSOLE.md#text-from-the-text-encoder-and-enhance-2026-11-30)). So keep `max_tokens` near
-  what the answer needs.
+  what the answer needs. MOSS-Image's Qwen3.5 9B (Q4_K_M) wrote 32 tokens in 11.3 s at 39 prompt tokens,
+  about 3 tokens a second; its output head (Q6_K) stays loaded with the rest of the text encoder.
 
 ## Hires fix and upscaling
 

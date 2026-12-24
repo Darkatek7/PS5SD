@@ -1,0 +1,149 @@
+diff --git a/src/llm_generate.cpp b/src/llm_generate.cpp
+index 7f9057c..1ae18e4 100644
+--- a/src/llm_generate.cpp
++++ b/src/llm_generate.cpp
+@@ -269,23 +269,42 @@ namespace sd {
+                 // The head. A GGUF names an own head output.weight, a safetensors file
+                 // lm_head.weight; the loader keeps both under the text encoder's prefix.
+                 const std::string prefix = "text_encoders.llm.";
++                std::string own_head_name;
+                 for (const auto& entry : sd->model_manager->loader().get_tensor_storage_map()) {
+                     const std::string& name = entry.first;
+                     if (name.compare(0, prefix.size(), prefix) == 0 &&
+                         (name == prefix + "output.weight" || ends_with_text(name, "lm_head.weight"))) {
+-                        return refuse(info, SD_LLM_UNSUPPORTED,
+-                                      "this " + arch_name + " model has an output head of its own (" + name.substr(prefix.size()) +
+-                                          "), not tied to its token embedding");
++                        own_head_name = name;
++                        break;
+                     }
+                 }
+-                // Qwen3 8B and larger have a head of their own; a file may have left it out.
+-                if (config.hidden_size > 2560) {
+-                    return refuse(info, SD_LLM_UNSUPPORTED,
+-                                  "this " + arch_name + " model (hidden size " + std::to_string(config.hidden_size) +
+-                                      ") has an output head of its own, and its file does not carry it");
+-                }
+-                if (llm->tied_output_head() == nullptr) {
+-                    return refuse(info, SD_LLM_UNSUPPORTED, "the token embedding of the text encoder is missing");
++                if (!own_head_name.empty()) {
++                    // The text encoder's file carries its own head (Qwen3 8B and
++                    // larger); the LLM loaded it as a parameter. Without it the tied
++                    // embedding is a different matrix and the text would be garbage.
++                    ggml_tensor* own_head = llm->own_output_head();
++                    if (own_head == nullptr) {
++                        return refuse(info, SD_LLM_UNSUPPORTED,
++                                      "this " + arch_name + " model has an output head of its own (" +
++                                          own_head_name.substr(prefix.size()) + ") that was not loaded");
++                    }
++                    if (own_head->ne[0] != config.hidden_size || own_head->ne[1] != config.vocab_size) {
++                        return refuse(info, SD_LLM_UNSUPPORTED,
++                                      "the output head of this " + arch_name + " model (" +
++                                          std::to_string(own_head->ne[0]) + " x " + std::to_string(own_head->ne[1]) +
++                                          ") does not fit the model's " + std::to_string(config.hidden_size) + " x " +
++                                          std::to_string(config.vocab_size));
++                    }
++                } else {
++                    // Qwen3 8B and larger have a head of their own; a file may have left it out.
++                    if (config.hidden_size > 2560) {
++                        return refuse(info, SD_LLM_UNSUPPORTED,
++                                      "this " + arch_name + " model (hidden size " + std::to_string(config.hidden_size) +
++                                          ") has an output head of its own, and its file does not carry it");
++                    }
++                    if (llm->tied_output_head() == nullptr) {
++                        return refuse(info, SD_LLM_UNSUPPORTED, "the token embedding of the text encoder is missing");
++                    }
+                 }
+ 
+                 auto* bpe = dynamic_cast<BPETokenizer*>(tok);
+diff --git a/src/model/te/llm.hpp b/src/model/te/llm.hpp
+index 553f7bb..496f5d9 100644
+--- a/src/model/te/llm.hpp
++++ b/src/model/te/llm.hpp
+@@ -2147,6 +2147,32 @@ namespace LLM {
+             }
+         }
+ 
++        // PS5SD: a text encoder with an output head of its own keeps it as a
++        // parameter (Qwen3-VL 8B has model.embed_tokens for lookup and a separate
++        // output.weight for the logits). Text encoding skips it; text generation
++        // uses it.
++        void init_params(ggml_context* ctx,
++                         const String2TensorStorage& tensor_storage_map = {},
++                         const std::string prefix = "") override {
++            for (const char* key : {"output.weight", "lm_head.weight"}) {
++                auto it = tensor_storage_map.find(prefix + key);
++                if (it == tensor_storage_map.end() || it->second.n_dims != 2) {
++                    continue;
++                }
++                const TensorStorage& ts = it->second;
++                if (ts.ne[0] != config.hidden_size || ts.ne[1] != config.vocab_size) {
++                    LOG_WARN("llm: %s has shape %lld x %lld, expected %lld x %lld: not loaded as the output head",
++                             it->first.c_str(),
++                             (long long)ts.ne[0], (long long)ts.ne[1],
++                             (long long)config.hidden_size, (long long)config.vocab_size);
++                    return;
++                }
++                const enum ggml_type wtype = get_type(it->first, tensor_storage_map, GGML_TYPE_F32);
++                params[key] = ggml_new_tensor_2d(ctx, wtype, ts.ne[0], ts.ne[1]);
++                return;
++            }
++        }
++
+         ggml_tensor* forward(GGMLRunnerContext* ctx,
+                              ggml_tensor* input_ids,
+                              ggml_tensor* input_pos,
+@@ -2208,6 +2234,8 @@ namespace LLM {
+         std::array<std::vector<int32_t>, 4> pos_embed_idx_data_;
+         std::array<std::vector<float>, 4> pos_embed_weight_data_;
+         ggml_tensor* tied_output_head_ = nullptr;  // PS5SD: tied_output_head()
++        ggml_tensor* own_output_head_  = nullptr;  // PS5SD: own_output_head()
++        bool own_output_head_checked_  = false;
+ 
+         static ggml_tensor* process_image_common(GGMLRunnerContext* runner_ctx,
+                                                  ggml_tensor* image,
+@@ -2672,16 +2700,39 @@ namespace LLM {
+             return tied_output_head_;
+         }
+ 
++        // PS5SD: the output head of a model whose head is not tied to its token
++        // embedding (output.weight or lm_head.weight), when its file carries it.
++        // The caller has verified that the file has one. Null when it does not.
++        ggml_tensor* own_output_head() {
++            if (!own_output_head_checked_) {
++                own_output_head_checked_ = true;
++                std::map<std::string, ggml_tensor*> tensors;
++                get_param_tensors(tensors, "llm");
++                auto it = tensors.find("llm.output.weight");
++                if (it == tensors.end()) {
++                    it = tensors.find("llm.lm_head.weight");
++                }
++                if (it != tensors.end()) {
++                    own_output_head_ = it->second;
++                }
++            }
++            return own_output_head_;
++        }
++
+         // PS5SD: the logits [vocab_size] of one position of input_ids: the hidden
+-        // state after the final norm times the tied head. Only that position goes
+-        // through the head. The position is an input of the graph, so steps whose
+-        // input has one length build one graph and reuse one compute buffer. The
+-        // runner stays started between calls (the caller ends it); empty on failure,
++        // state after the final norm times the output head (its own when it has
++        // one, else the tied token embedding). Only that position goes through the
++        // head. The position is an input of the graph, so steps whose input has one
++        // length build one graph and reuse one compute buffer. The runner stays
++        // started between calls (the caller ends it); empty on failure,
+         // last_compute_status() says why.
+         sd::Tensor<float> compute_logits(const int n_threads,
+                                          const sd::Tensor<int32_t>& input_ids,
+                                          int position) {
+-            ggml_tensor* head = tied_output_head();
++            ggml_tensor* head = own_output_head();
++            if (head == nullptr) {
++                head = tied_output_head();
++            }
+             if (head == nullptr || position < 0 || position >= input_ids.numel()) {
+                 return {};
+             }

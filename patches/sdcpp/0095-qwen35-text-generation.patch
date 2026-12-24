@@ -1,0 +1,216 @@
+diff --git a/src/llm_generate.cpp b/src/llm_generate.cpp
+--- a/src/llm_generate.cpp
++++ b/src/llm_generate.cpp
+@@ -1,12 +1,13 @@
+ // PS5SD: text generation with the text encoder of the loaded model.
+ //
+ // The text encoders of Z-Image, FLUX.2 Klein 4B, FLUX.3 Klein, Anima and others
+-// are whole causal language models (Qwen3, Qwen3-VL); sd.cpp only reads their
+-// hidden states. What writing text needs on top:
++// are whole causal language models (Qwen3, Qwen3-VL, Qwen3.5); sd.cpp only reads
++// their hidden states. What writing text needs on top:
+ // - logits: the hidden state after the final norm times the output head. Qwen3 up
+ //   to 4B and Qwen3-VL 2B and 4B tie the head to the token embedding, which the
+ //   runner loads anyway (LLMRunner::compute_logits). Models with a head of their
+-//   own are refused: they would need the head's weights.
++//   own (Qwen3 8B, Qwen3-VL 8B, Qwen3.5 9B) load output.weight as a parameter and
++//   compute_logits uses it when it is there.
+ // - the bytes of a token (BPETokenizer::append_token_bytes) and the chat form.
+ // - the loop below. It has no KV cache: every step runs the whole sequence again.
+ //
+@@ -33,6 +34,7 @@
+ #include "model.h"
+ #include "pipeline/diffusion_engine.h"
+ #include "tokenizers/bpe_tokenizer.h"
++#include "tokenizers/hf_tokenizer.h"
+ 
+ namespace sd {
+     namespace llm_text {
+@@ -208,12 +210,23 @@
+             struct Target {
+                 LLM::LLMRunner* llm      = nullptr;
+                 BPETokenizer* tokenizer  = nullptr;
++                HFTokenizer* hf_tokenizer = nullptr;
+                 int im_start             = -1;
+                 int im_end               = -1;
+                 int end_of_text          = -1;
+                 int valid_tokens         = 0;  // ids from here on are rows of the embedding the tokenizer does not know
+             };
+ 
++            bool append_token_bytes(const Target& target, int token_id, std::string& out) {
++                if (target.tokenizer != nullptr) {
++                    return target.tokenizer->append_token_bytes(token_id, out);
++                }
++                if (target.hf_tokenizer != nullptr) {
++                    return target.hf_tokenizer->append_token_bytes(token_id, out);
++                }
++                return false;
++            }
++
+             enum sd_llm_status_t refuse(sd_llm_info_t* info, enum sd_llm_status_t status, const std::string& reason) {
+                 info->status = status;
+                 copy_text(info->reason, reason);
+@@ -255,12 +268,9 @@
+                 const LLM::LLMConfig& config = llm->config;
+                 copy_text(info->arch, LLM::llm_arch_to_str[static_cast<int>(config.arch)]);
+                 const std::string arch_name = info->arch;
+-                if (config.arch == LLM::LLMArch::QWEN3_5) {
+-                    return refuse(info, SD_LLM_UNSUPPORTED,
+-                                  "Qwen3.5 has an output head of its own and its own tokenizer; only Qwen3 and Qwen3-VL can write text here");
+-                }
+-                if (config.arch != LLM::LLMArch::QWEN3 && config.arch != LLM::LLMArch::QWEN3_VL) {
+-                    return refuse(info, SD_LLM_UNSUPPORTED, "the " + arch_name + " text encoder cannot write text here; only Qwen3 and Qwen3-VL can");
++                if (config.arch != LLM::LLMArch::QWEN3 && config.arch != LLM::LLMArch::QWEN3_VL &&
++                    config.arch != LLM::LLMArch::QWEN3_5) {
++                    return refuse(info, SD_LLM_UNSUPPORTED, "the " + arch_name + " text encoder cannot write text here; only Qwen3, Qwen3-VL and Qwen3.5 can");
+                 }
+                 if (!config.final_norm) {
+                     return refuse(info, SD_LLM_UNSUPPORTED, "this " + arch_name + " model has no final norm");
+@@ -307,17 +317,25 @@
+                     }
+                 }
+ 
+-                auto* bpe = dynamic_cast<BPETokenizer*>(tok);
+-                if (bpe == nullptr || !bpe->is_byte_level()) {
++                Target t;
++                t.llm = llm;
++                if (auto* bpe = dynamic_cast<BPETokenizer*>(tok); bpe != nullptr && bpe->is_byte_level()) {
++                    t.tokenizer    = bpe;
++                    t.im_start     = bpe->token_id("<|im_start|>");
++                    t.im_end       = bpe->token_id("<|im_end|>");
++                    t.end_of_text  = bpe->token_id("<|endoftext|>");
++                    t.valid_tokens = static_cast<int>(std::min<int64_t>(bpe->token_table_end(), config.vocab_size));
++                } else if (auto* hf = dynamic_cast<HFTokenizer*>(tok); hf != nullptr) {
++                    // Qwen3.5's tokenizer comes as tokenizer.json (MOSS-Image), not
++                    // in its GGUF file.
++                    t.hf_tokenizer = hf;
++                    t.im_start     = hf->token_to_id("<|im_start|>");
++                    t.im_end       = hf->token_to_id("<|im_end|>");
++                    t.end_of_text  = hf->token_to_id("<|endoftext|>");
++                    t.valid_tokens = static_cast<int>(std::min<int64_t>(hf->token_table_end(), config.vocab_size));
++                } else {
+                     return refuse(info, SD_LLM_UNSUPPORTED, "the tokenizer of the text encoder cannot turn tokens back into text");
+                 }
+-                Target t;
+-                t.llm          = llm;
+-                t.tokenizer    = bpe;
+-                t.im_start     = bpe->token_id("<|im_start|>");
+-                t.im_end       = bpe->token_id("<|im_end|>");
+-                t.end_of_text  = bpe->token_id("<|endoftext|>");
+-                t.valid_tokens = static_cast<int>(std::min<int64_t>(bpe->token_table_end(), config.vocab_size));
+                 if (t.im_start < 0 || t.im_end < 0 || t.end_of_text < 0 || t.valid_tokens <= 0) {
+                     return refuse(info, SD_LLM_UNSUPPORTED, "the tokenizer has no Qwen chat tokens");
+                 }
+@@ -338,7 +356,9 @@
+                 }
+                 std::string name = keys.name;
+                 if (name.empty()) {
+-                    name = config.arch == LLM::LLMArch::QWEN3 ? "Qwen3" : "Qwen3-VL";
++                    name = config.arch == LLM::LLMArch::QWEN3        ? "Qwen3"
++                           : config.arch == LLM::LLMArch::QWEN3_5    ? "Qwen3.5"
++                                                                     : "Qwen3-VL";
+                     if (!size.empty()) {
+                         name += " " + size;
+                     }
+@@ -400,7 +420,10 @@
+                 const std::string prompt = chat_prompt(messages, info.think_block);
+                 std::vector<int> prompt_ids;
+                 std::string error;
+-                if (!target.tokenizer->encode(prompt, prompt_ids, nullptr, &error) || prompt_ids.empty()) {
++                const bool encoded = target.tokenizer != nullptr
++                                         ? target.tokenizer->encode(prompt, prompt_ids, nullptr, &error)
++                                         : target.hf_tokenizer->encode(prompt, prompt_ids, nullptr, &error);
++                if (!encoded || prompt_ids.empty()) {
+                     fail(result, SD_LLM_INVALID_ARGUMENT, "the messages cannot be tokenized" + (error.empty() ? "" : ": " + error));
+                     return result->status;
+                 }
+@@ -468,7 +491,11 @@
+                     }
+                     sequence.push_back(next);
+                     result->tokens = n + 1;
+-                    target.tokenizer->append_token_bytes(next, text);
++                    if (!append_token_bytes(target, next, text)) {
++                        fail(result, SD_LLM_FAILED, "the tokenizer cannot turn the generated token back into text");
++                        status = result->status;
++                        break;
++                    }
+                     sd->generation_progress.report("writing", "text", n + 1, max_tokens, "tokens");
+                     // Only whole characters go to the callback.
+                     if (!send(utf8_complete_prefix(text))) {
+diff --git a/src/tokenizers/hf_tokenizer.cpp b/src/tokenizers/hf_tokenizer.cpp
+--- a/src/tokenizers/hf_tokenizer.cpp
++++ b/src/tokenizers/hf_tokenizer.cpp
+@@ -636,6 +636,61 @@
+     return impl_->lookup(token);
+ }
+ 
++int HFTokenizer::token_table_end() const {
++    int end = 0;
++    for (const auto& entry : impl_->tokens) {
++        end = std::max(end, entry.first + 1);
++    }
++    return end;
++}
++
++// The bytes of one token, for text generation: what decode() does to a whole
++// sequence, applied to a single token and without its UTF-8 repair. A token can
++// be half a character; the caller adds the next one before it sends any text.
++bool HFTokenizer::append_token_bytes(int token_id, std::string& out) const {
++    auto found = impl_->tokens.find(token_id);
++    if (found == impl_->tokens.end()) {
++        return false;
++    }
++    std::string piece = found->second;
++    for (const auto& step : impl_->decoders) {
++        if (step.type == "Replace") {
++            std::string replaced;
++            if (!step.pattern->replace(piece, step.content, replaced, nullptr)) {
++                return false;
++            }
++            piece.swap(replaced);
++        } else if (step.type == "ByteLevel") {
++            std::string bytes;
++            for (size_t i = 0; i < piece.size();) {
++                int32_t cp;
++                std::string error;
++                if (!tokenizer_next(piece, i, cp, &error)) {
++                    return false;
++                }
++                auto mapped = impl_->byte_decoder.find(cp);
++                if (mapped == impl_->byte_decoder.end()) {
++                    bytes += tokenizer_utf8(cp);
++                } else {
++                    bytes += static_cast<char>(mapped->second);
++                }
++            }
++            piece.swap(bytes);
++        } else if (step.type == "ByteFallback") {
++            auto hex = [](char c) {
++                return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10
++                                                                 : c >= 'a' && c <= 'f'   ? c - 'a' + 10
++                                                                                          : -1;
++            };
++            if (piece.size() == 6 && piece.compare(0, 3, "<0x") == 0 && piece[5] == '>' && hex(piece[3]) >= 0 && hex(piece[4]) >= 0) {
++                piece.assign(1, static_cast<char>((hex(piece[3]) << 4) | hex(piece[4])));
++            }
++        }
++    }
++    out += piece;
++    return true;
++}
++
+ void HFTokenizer::add_special_token(const std::string& token) {
+     Tokenizer::add_special_token(token);
+     if (!token.empty()) {
+diff --git a/src/tokenizers/hf_tokenizer.h b/src/tokenizers/hf_tokenizer.h
+--- a/src/tokenizers/hf_tokenizer.h
++++ b/src/tokenizers/hf_tokenizer.h
+@@ -18,6 +18,8 @@
+     void set_padding(int token_id, bool left);
+     void validate_vocab_size(int64_t embedding_rows) const;
+     int token_to_id(const std::string& token) const;
++    int token_table_end() const;
++    bool append_token_bytes(int token_id, std::string& out) const;
+     void add_special_token(const std::string& token) override;
+     bool encode(const std::string& text, std::vector<int>& tokens, on_new_token_cb_t on_new_token_cb = nullptr, std::string* error = nullptr) override;
+     bool decode(const std::vector<int>& tokens, std::string& text, std::string* error = nullptr) const override;
