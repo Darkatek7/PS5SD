@@ -2054,3 +2054,34 @@ the LoRAs in two versions, A and B, with the same size and other bytes. It was r
   72 MB/s, so the move now takes about as long as a copy of the files would.
 - After the move back, ext1 held the same 176 LoRAs with the same total size as before the run, and Krea 2
   was loaded again after each move.
+
+## MOSS-Image Enhance (2026-12-24)
+
+A 1.12.1 build with both Enhance patches (the own output head and Qwen3.5's tokenizer.json) on FW 13.60, the **MOSS-Image 4-step (Q4_0)** preset with Qwen3.5 9B Q4_K_M
+and its `qwen3.5-tokenizer.json`. The text encoder's own output head (`output.weight`, 4096 × 248320,
+Q6_K) is loaded with the rest of the text model, and its external tokenizer is read through `HFTokenizer`.
+
+| Run | Prompt tokens | New tokens | Time | Text |
+|---|---|---|---|---|
+| POST `/sdcpp/v1/txt_gen` "Say hi." | 15 | 2 | 4.37 s | "Hi there" |
+| POST `/sdcpp/v1/txt_gen` short image prompt | 39 | 32 | 11.29 s | a 32-token description of a cat on a rooftop at sunset |
+
+Writing ran at about 3 tokens a second (32 tokens in 10.86 s after the prompt). The whole sequence is
+computed again for each token, as for Qwen3 and Qwen3-VL. `GET /sdcpp/v1/capabilities` reported
+`text_generation.available = true` with `{"arch": "qwen3.5", "name": "Qwen3.5-9B", "size": "9B",
+"instruct": true}`. An image still ran with the head loaded: MOSS-Image 4-step at 1024×1024, 4 steps,
+CFG 1, took 33.9 s and completed. The loaded params were 8745.31 MB in all (text encoders 5406.91 MB,
+diffusion model 3173.97 MB, VAE 164.43 MB), so the extra output head fits with the image run.
+
+## Qwen3-8B Enhance (2026-12-24)
+
+FLUX.2 Klein 9B (Q4_0, 5.6 GB) with Qwen3-8B Q4_K_M (5.0 GB) on FW 13.60, the same patches. The Qwen3 8B
+text encoder has an output head of its own (`output.weight`), which the loader now loads (`0094`).
+
+| Run | Prompt tokens | New tokens | Time | Text |
+|---|---|---|---|---|
+| POST `/sdcpp/v1/txt_gen` "Say hi." | 15 | 2 | 3.84 s | "Hello!" |
+| POST `/sdcpp/v1/txt_gen` short image prompt | 38 | 25 | 7.65 s | A cat perches on the edge of a roof as the sun dips below the horizon, casting golden light across the sky. |
+
+`GET /sdcpp/v1/capabilities` reported `text_generation.available = true` with `{"arch": "qwen3", "name":
+"Qwen3-8B", "size": "8B", "instruct": true}`. Writing ran at about 3.3 tokens a second.

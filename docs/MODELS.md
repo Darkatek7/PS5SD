@@ -288,7 +288,9 @@ picture well. The catalog has it twice, under **Get more**:
 Both use Qwen3.5 9B as the text encoder, its tokenizer (`--tokenizer`, a `.json` in
 `/data/PS5SD/models/tokenizers`) and the FLUX.2 VAE, which FLUX.2 Klein from the catalog has too. Each is
 9.4 GB, of which the two share 6 GB. Sizes are multiples of 16. MOSS-Image LoRAs (on Civitai as base model
-"MOSS Image") work with both.
+"MOSS Image") work with both. **Enhance** works with it too: Qwen3.5 9B writes with its own output head
+(`output.weight`) and the `tokenizer.json` above; 32 tags took about 11 s at 39 prompt tokens
+([CONSOLE.md](CONSOLE.md#moss-image-enhance-2026-12-24)).
 
 ### Anima
 
@@ -645,8 +647,9 @@ on the test console). The text is a job in the queue: it waits while an image is
 |---|---|---|
 | Z-Image Turbo, FLUX.2 Klein 4B | Qwen3 4B | yes |
 | FLUX.3 Klein, Krea 2 | Qwen3-VL 4B | yes |
-| FLUX.2 Klein 9B | Qwen3 8B | no: its file has an output head of its own, which PS5SD cannot write with yet |
-| MOSS-Image | Qwen3.5 9B | no: an output head and a tokenizer of its own |
+| Ideogram 4.6 | Qwen3-VL 8B | yes: its own output head (output.weight) is loaded and used |
+| FLUX.2 Klein 9B | Qwen3 8B | yes: its own output head (output.weight) is loaded and used |
+| MOSS-Image | Qwen3.5 9B | yes: its own output head (output.weight) and tokenizer.json |
 | Anima | Qwen3 0.6B Base | no: a base model, which continues text and answers no chat |
 | SDXL, SD 1.5 | CLIP | no: not a language model |
 
